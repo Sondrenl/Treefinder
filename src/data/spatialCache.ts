@@ -32,7 +32,11 @@ export function shouldRefetchForPosition(
     return true;
   }
   const distanceFromCenter = haversineDistanceMeters(userCoords, cached.center);
-  return distanceFromCenter > cached.searchRadiusMeters * REFETCH_BOUNDARY_RATIO;
+  const boundaryRadius = Math.min(
+    cached.searchRadiusMeters,
+    Math.max(150, cached.effectiveRadiusMeters)
+  );
+  return distanceFromCenter > boundaryRadius * REFETCH_BOUNDARY_RATIO;
 }
 
 function buildEntry(

@@ -43,21 +43,21 @@ flowchart LR
 
 ### 2. Sensors & Permission Lifecycle (`src/sensors/`)
 - **Why**: Geolocation and DeviceOrientation behave differently across iOS Safari, Android Chrome, and desktop browsers, and drain battery if left running in background tabs.
-- **Ownership**: Synchronous iOS compass permission on compass logo or retry tap, `watchPosition` lifecycle with sequence-guarded callbacks across retries and `visibilitychange` pause/resume, platform heading normalization (`webkitCompassHeading` vs. `deviceorientationabsolute` + `screen.orientation.angle`), and degraded-mode detection.
+- **Ownership**: Synchronous iOS compass permission on compass logo or retry tap, `watchPosition` lifecycle with sequence-guarded callbacks and transient GPS accuracy spike rejection across retries and `visibilitychange` pause/resume, platform heading normalization (`webkitCompassHeading` vs. tilt-compensated 3D `deviceorientationabsolute` + `screen.orientation.angle`), time-constant circular smoothing, and degraded-mode detection.
 
 ### 3. Pure Geodesic & Heading Engine (`src/geo/`)
 - **Why**: Bearing, distance, Web Mercator scaling, and compass wrap-around math are correctness-critical and must behave identically across latitudes and devices.
-- **Ownership**: Coordinate validation, Haversine distance, forward azimuth, Mercator-to-WGS84 conversion with `cos(lat)` scaling, nearest-candidate selection, circular low-pass smoothing, and shortest-arc arrow rotation.
+- **Ownership**: Coordinate validation, Haversine distance, forward azimuth, Mercator-to-WGS84 conversion with `cos(lat)` scaling, nearest-candidate selection, time-constant circular low-pass smoothing, and shortest-arc arrow rotation.
 
 ### 4. Local Spatial Cache & Fetch Orchestrator (`src/data/`)
 - **Why**: Keep compass/walking updates instant and offline-resilient without hitting the network on every GPS update.
-- **Ownership**: Snapping coordinates to a coarse privacy-preserving grid cell, requesting `/api/trees`, caching returned candidate trees in memory/IndexedDB, aborting stale in-flight fetches, bypassing both IndexedDB and browser HTTP cache (`cache: 'no-store'`) on explicit manual re-search (`forceRefresh`), and triggering refreshes only when nearing the cached cell boundary.
+- **Ownership**: Snapping coordinates to a coarse privacy-preserving grid cell, requesting `/api/trees`, caching returned candidate trees in memory/IndexedDB, aborting stale in-flight fetches, bypassing both IndexedDB and browser HTTP cache (`cache: 'no-store'`) on explicit manual re-search (`forceRefresh`), and triggering refreshes only when nearing the cached coverage boundary.
 
 ### 5. Edge Worker, COG Reader & Security (`worker/`, `wrangler.json`, `public/_headers`)
 - **Why**: Keep upstream reads bounded, fast, and shared across users via edge caching; avoid exposing exact user GPS upstream; protect stale PWA clients from chunk-load crashes.
 - **Ownership**:
-  - Serves `/assets/*` and missing static-extension paths (e.g., `/favicon.svg`, `*.png`, `*.json`) strictly from static assets with HTTP `404` (`no-store`) on misses, and SPA `index.html` for extensionless `GET`/`HEAD` routes.
-  - Serves `/api/trees` for validated, grid-quantized cells: fetches bounded HTTP `Range` blocks from allowlisted Canopy Height COGs, thresholds/clusters canopy pixels, caches results via Cloudflare Cache API, and falls back gracefully on upstream errors.
+  - Serves `/assets/*` and missing static-extension paths (e.g., `/favicon.svg`, `*.png`, `*.json`) strictly from static assets with HTTP `404` (`no-store`) on misses, and SPA `index.html` for extensionless `GET`/`HEAD` routes (injecting the cookie-less Cloudflare Web Analytics beacon on production `GET` HTML responses only when `CF_WEB_ANALYTICS_TOKEN` is configured).
+  - Serves `/api/trees` for validated, grid-quantized cells: parses CHMv2 overview pyramids (skipping mask IFDs), fetches bounded coalesced HTTP `Range` blocks from allowlisted Canopy Height COGs with edge-cached headers, runs bounded-box cluster filtering with adaptive uniform thinning, caches results via Cloudflare Cache API, and falls back gracefully on upstream errors (Overpass `qt` ordering).
   - Enforces CSP, `Permissions-Policy` (`geolocation=(self)`), HSTS, and cache headers via `public/_headers`.
 
 ## Deployment Topology

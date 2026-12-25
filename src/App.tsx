@@ -155,7 +155,8 @@ export const App: React.FC = () => {
     const needsFetch =
       !treeData ||
       treeData.searchRadiusMeters !== searchRadius ||
-      haversineDistanceMeters(pos.coords, treeData.center) > treeData.searchRadiusMeters * 0.7;
+      haversineDistanceMeters(pos.coords, treeData.center) >
+        Math.min(treeData.searchRadiusMeters, Math.max(150, treeData.effectiveRadiusMeters)) * 0.7;
 
     if (needsFetch) {
       const forceRefresh = forceRefreshNextRef.current;

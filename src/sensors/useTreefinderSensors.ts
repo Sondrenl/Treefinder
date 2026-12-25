@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { smoothHeadingDegrees } from '../geo/angles.ts';
+import {
+  computeSmoothingAlpha,
+  shortestAngleDelta,
+  smoothHeadingDegrees,
+} from '../geo/angles.ts';
 import { isValidCoords } from '../geo/geodesic.ts';
 import type { Coords } from '../geo/types.ts';
+import {
+  type GoodGpsFix,
+  isGpsAccuracySpike,
+  updateLastGoodGpsFix,
+} from './gpsFilter.ts';
 import {
   getScreenOrientationAngle,
   normalizeOrientationEvent,
@@ -29,6 +38,8 @@ interface DeviceOrientationConstructorWithPermission {
 }
 
 const COMPASS_SIGNAL_TIMEOUT_MS = 3_500;
+const HEADING_SMOOTHING_TAU_MS = 120;
+const HEADING_EMIT_MIN_DELTA_DEG = 0.35;
 const GEOLOCATION_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
   timeout: 15_000,
@@ -55,6 +66,9 @@ export function useTreefinderSensors() {
   const geoWatchSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
   const smoothedHeadingRef = useRef<number | null>(null);
+  const lastHeadingTimeRef = useRef<number | null>(null);
+  const lastEmittedHeadingRef = useRef<number | null>(null);
+  const lastGoodFixRef = useRef<GoodGpsFix | null>(null);
   const compassTimeoutRef = useRef<number | null>(null);
   const orientationBoundRef = useRef(false);
   const orientationPermissionStateRef = useRef<OrientationPermissionState>('unknown');
@@ -77,6 +91,8 @@ export function useTreefinderSensors() {
 
       const reading: OrientationReading = {
         alpha: event.alpha,
+        beta: event.beta,
+        gamma: event.gamma,
         absolute: event.absolute,
         webkitCompassHeading: event.webkitCompassHeading,
         webkitCompassAccuracy: event.webkitCompassAccuracy,
@@ -91,9 +107,27 @@ export function useTreefinderSensors() {
 
       clearCompassTimer();
       receivedAbsoluteRef.current = true;
-      const smoothed = smoothHeadingDegrees(smoothedHeadingRef.current, sample.headingDegrees);
+
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const dtMs = lastHeadingTimeRef.current === null ? 0 : now - lastHeadingTimeRef.current;
+      lastHeadingTimeRef.current = now;
+      const alpha = computeSmoothingAlpha(dtMs, HEADING_SMOOTHING_TAU_MS);
+      const smoothed = smoothHeadingDegrees(
+        smoothedHeadingRef.current,
+        sample.headingDegrees,
+        alpha
+      );
       smoothedHeadingRef.current = smoothed;
-      setHeadingDegrees(smoothed);
+
+      const shouldEmitHeading =
+        lastEmittedHeadingRef.current === null ||
+        Math.abs(shortestAngleDelta(lastEmittedHeadingRef.current, smoothed)) >=
+          HEADING_EMIT_MIN_DELTA_DEG;
+
+      if (shouldEmitHeading) {
+        lastEmittedHeadingRef.current = smoothed;
+        setHeadingDegrees(smoothed);
+      }
       setHeadingAccuracyDegrees(sample.accuracyDegrees);
       setCompassMode('live');
     },
@@ -180,11 +214,23 @@ export function useTreefinderSensors() {
         const coords: Coords = { lat: latitude, lon: longitude };
         if (!isValidCoords(coords)) return;
 
+        const accuracyMeters = Number.isFinite(accuracy) ? Math.max(0, Math.round(accuracy)) : 0;
+        const fixTimestamp = geoPos.timestamp || Date.now();
+        if (isGpsAccuracySpike(lastGoodFixRef.current, accuracyMeters, fixTimestamp)) {
+          return;
+        }
+        lastGoodFixRef.current = updateLastGoodGpsFix(
+          lastGoodFixRef.current,
+          accuracy,
+          accuracyMeters,
+          fixTimestamp
+        );
+
         setGpsError(null);
         setPosition({
           coords,
-          accuracyMeters: Number.isFinite(accuracy) ? Math.max(0, Math.round(accuracy)) : 0,
-          timestamp: geoPos.timestamp || Date.now(),
+          accuracyMeters,
+          timestamp: fixTimestamp,
         });
         setPhase('active');
       },
@@ -218,6 +264,9 @@ export function useTreefinderSensors() {
     orientationPermissionStateRef.current = 'unknown';
     prefersAbsoluteEventRef.current = false;
     smoothedHeadingRef.current = null;
+    lastHeadingTimeRef.current = null;
+    lastEmittedHeadingRef.current = null;
+    lastGoodFixRef.current = null;
     setIsPaused(false);
     setPosition(null);
     setGpsError(null);
@@ -280,6 +329,9 @@ export function useTreefinderSensors() {
     orientationPermissionStateRef.current = 'unknown';
     prefersAbsoluteEventRef.current = false;
     smoothedHeadingRef.current = null;
+    lastHeadingTimeRef.current = null;
+    lastEmittedHeadingRef.current = null;
+    lastGoodFixRef.current = null;
     stopGeolocation();
     detachOrientationListeners();
     setPhase('idle');
@@ -297,6 +349,8 @@ export function useTreefinderSensors() {
     const onVisibilityChange = () => {
       if (!activeRef.current) return;
       if (document.visibilityState === 'hidden') {
+        lastHeadingTimeRef.current = null;
+        lastGoodFixRef.current = null;
         setIsPaused(true);
         stopGeolocation();
         detachOrientationListeners();

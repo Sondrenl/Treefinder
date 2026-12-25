@@ -157,6 +157,107 @@ describe('Cloudflare Worker asset routing and security headers', () => {
     expect(headersFile).toContain('immutable');
     expect(headersFile).toContain('no-cache, no-store, must-revalidate');
   });
+
+  it('injects cookie-less Cloudflare Web Analytics beacon only on GET HTML with valid token', async () => {
+    const token = '39384d68f08a40f49e423db764c88573';
+    const baseHtml = '<!doctype html><html><body><div id="root"></div></body></html>';
+    const { env } = createMockAssets(
+      () =>
+        new Response(baseHtml, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Length': String(baseHtml.length),
+            ETag: '"abc"',
+          },
+        })
+    );
+
+    // Production with valid 32-hex token injects beacon once and strips stale length/ETag
+    const prodRes = await worker.fetch(new Request('https://treefinder.namlos.studio/'), {
+      ...env,
+      CF_WEB_ANALYTICS_TOKEN: token,
+    });
+    const prodHtml = await prodRes.text();
+    expect(prodRes.status).toBe(200);
+    expect(prodRes.headers.get('Content-Length')).toBeNull();
+    expect(prodRes.headers.get('ETag')).toBeNull();
+    expect(prodHtml).toContain('https://static.cloudflareinsights.com/beacon.min.js');
+    expect(prodHtml).toContain(`"token":"${token}"`);
+
+    // Dev without token omits beacon
+    const devRes = await worker.fetch(new Request('https://treefinder-dev.namlos.studio/'), env);
+    expect(await devRes.text()).not.toContain('beacon.min.js');
+
+    // Invalid token format is ignored
+    const badTokenRes = await worker.fetch(new Request('https://treefinder.namlos.studio/'), {
+      ...env,
+      CF_WEB_ANALYTICS_TOKEN: 'not-a-valid-token" onclick="alert(1)',
+    });
+    expect(await badTokenRes.text()).not.toContain('beacon.min.js');
+
+    // HEAD request skips injection
+    const { env: headEnv } = createMockAssets((req) =>
+      new Response(req.method === 'HEAD' ? null : baseHtml, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    );
+    const headRes = await worker.fetch(
+      new Request('https://treefinder.namlos.studio/', { method: 'HEAD' }),
+      { ...headEnv, CF_WEB_ANALYTICS_TOKEN: token }
+    );
+    expect(headRes.status).toBe(200);
+    expect(await headRes.text()).toBe('');
+
+    // Already-injected HTML is not double-injected
+    const preInjected =
+      '<!doctype html><html><body><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js"></script></body></html>';
+    const { env: preEnv } = createMockAssets(
+      () =>
+        new Response(preInjected, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+    );
+    const idempRes = await worker.fetch(new Request('https://treefinder.namlos.studio/'), {
+      ...preEnv,
+      CF_WEB_ANALYTICS_TOKEN: token,
+    });
+    const idempHtml = await idempRes.text();
+    expect(idempHtml.match(/beacon\.min\.js/g)).toHaveLength(1);
+
+    // Non-HTML static GET with valid token skips beacon injection
+    const { env: jsonEnv } = createMockAssets(
+      () =>
+        new Response('{"name":"Treefinder"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+    const jsonRes = await worker.fetch(new Request('https://treefinder.namlos.studio/manifest.json'), {
+      ...jsonEnv,
+      CF_WEB_ANALYTICS_TOKEN: token,
+    });
+    expect(await jsonRes.text()).not.toContain('beacon.min.js');
+
+    // HTML without </body> falls back to appending beacon cleanly
+    const bareHtml = '<!doctype html><html><div id="root"></div></html>';
+    const { env: bareEnv } = createMockAssets(
+      () =>
+        new Response(bareHtml, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+    );
+    const bareRes = await worker.fetch(new Request('https://treefinder.namlos.studio/'), {
+      ...bareEnv,
+      CF_WEB_ANALYTICS_TOKEN: token,
+    });
+    const bareOut = await bareRes.text();
+    expect(bareOut).toContain('https://static.cloudflareinsights.com/beacon.min.js');
+    expect(bareOut.endsWith('</script>')).toBe(true);
+  });
 });
 
 describe('Worker /api/trees validation, privacy quantization, and fallback', () => {

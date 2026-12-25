@@ -9,6 +9,7 @@ export interface AssetsBinding {
 
 export interface WorkerEnv {
   ASSETS: AssetsBinding;
+  CF_WEB_ANALYTICS_TOKEN?: string;
 }
 
 interface WorkerExecutionContext {
@@ -18,8 +19,10 @@ interface WorkerExecutionContext {
 const DEFAULT_RADIUS_METERS = 600;
 const MIN_RADIUS_METERS = 100;
 const MAX_RADIUS_METERS = 1500;
-const MAX_CACHE_SECONDS_FOUND = 3600;
+const MAX_CACHE_SECONDS_FOUND = 86400;
 const MAX_CACHE_SECONDS_EMPTY = 300;
+const CF_ANALYTICS_TOKEN_RE = /^[a-f0-9]{32}$/i;
+const CF_BEACON_URL = 'https://static.cloudflareinsights.com/beacon.min.js';
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
@@ -92,6 +95,49 @@ function withSecurityHeaders(response: Response, pathname: string): Response {
     headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
   }
   return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function injectWebAnalytics(
+  response: Response,
+  token: string | undefined,
+  method: string
+): Promise<Response> {
+  if (method !== 'GET' || response.status !== 200 || !token) {
+    return response;
+  }
+  const trimmedToken = token.trim();
+  if (!CF_ANALYTICS_TOKEN_RE.test(trimmedToken)) {
+    return response;
+  }
+  const contentType = response.headers.get('Content-Type') ?? '';
+  if (!contentType.toLowerCase().includes('text/html')) {
+    return response;
+  }
+
+  const html = await response.text();
+  if (html.includes(CF_BEACON_URL)) {
+    const headers = new Headers(response.headers);
+    headers.delete('Content-Length');
+    return new Response(html, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
+  const snippet = `<script type="module" src="${CF_BEACON_URL}" data-cf-beacon='{"token":"${trimmedToken}"}'></script>`;
+  const injected = /<\/body>/i.test(html)
+    ? html.replace(/<\/body>/i, `${snippet}</body>`)
+    : `${html}${snippet}`;
+
+  const headers = new Headers(response.headers);
+  headers.delete('Content-Length');
+  headers.delete('ETag');
+  return new Response(injected, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -183,7 +229,10 @@ async function handleTreesApi(
   let effectiveRadiusMeters = searchRadiusMeters;
 
   try {
-    const chmResult = await fetchChmTrees(cell.center, searchRadiusMeters);
+    const chmResult = await fetchChmTrees(cell.center, searchRadiusMeters, fetch, {
+      edgeCache,
+      ctx,
+    });
     chmTileFound = chmResult.tileFound;
     chmEffectiveRadius = chmResult.effectiveRadiusMeters;
     if (chmResult.candidates.length > 0) {
@@ -293,7 +342,12 @@ async function handleWorkerRequest(
   if (url.pathname !== '/' && url.pathname !== '/index.html') {
     const staticAttempt = await env.ASSETS.fetch(request);
     if (staticAttempt.status !== 404) {
-      return withSecurityHeaders(staticAttempt, url.pathname);
+      const withAnalytics = await injectWebAnalytics(
+        staticAttempt,
+        env.CF_WEB_ANALYTICS_TOKEN,
+        request.method
+      );
+      return withSecurityHeaders(withAnalytics, url.pathname);
     }
     if (hasStaticFileExtension(url.pathname)) {
       return createNotFoundResponse(request.method);
@@ -305,7 +359,12 @@ async function handleWorkerRequest(
     headers: request.headers,
   });
   const indexResponse = await env.ASSETS.fetch(indexRequest);
-  return withSecurityHeaders(indexResponse, '/');
+  const indexWithAnalytics = await injectWebAnalytics(
+    indexResponse,
+    env.CF_WEB_ANALYTICS_TOKEN,
+    request.method
+  );
+  return withSecurityHeaders(indexWithAnalytics, '/');
 }
 
 export default {

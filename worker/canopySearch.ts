@@ -10,14 +10,11 @@ import type { Coords, TreeCandidate } from '../src/geo/types.ts';
 const MIN_CANOPY_HEIGHT_METERS = 3;
 const MIN_CLUSTER_PIXELS = 4;
 const NODATA_VALUE = 255;
-const DEDUP_CELL_METERS = 20;
-const MAX_CANDIDATES = 400;
+const BASE_DEDUP_CELL_METERS = 10;
+const MAX_CANDIDATES = 500;
 
-interface PixelSample {
-  col: number;
-  row: number;
-  heightMeters: number;
-  distSqPx: number;
+export interface CanopyExtractOptions {
+  minClusterPixels?: number;
 }
 
 function isCanopyPixel(value: number): boolean {
@@ -25,13 +22,93 @@ function isCanopyPixel(value: number): boolean {
 }
 
 /**
+ * Zero-allocation 4-connected cluster test checking whether the pixel at
+ * (row, col) belongs to a canopy component of at least `minCluster` pixels.
+ * Uses an O(1) immediate-neighbor fast path that resolves all interior forest
+ * pixels and all `minCluster <= 2` pixels without running BFS.
+ */
+function hasMinClusterPixels(
+  raster: Uint8Array,
+  width: number,
+  height: number,
+  row: number,
+  col: number,
+  minCluster: number,
+  miniQueue: Int32Array
+): boolean {
+  if (minCluster <= 1) return true;
+
+  const idx = row * width + col;
+  let neighbors = 0;
+  let head = 0;
+  let tail = 1;
+  miniQueue[0] = idx;
+
+  if (row > 0) {
+    const up = idx - width;
+    if (isCanopyPixel(raster[up] ?? 0)) {
+      neighbors += 1;
+      if (tail < minCluster) miniQueue[tail++] = up;
+    }
+  }
+  if (row + 1 < height) {
+    const down = idx + width;
+    if (isCanopyPixel(raster[down] ?? 0)) {
+      neighbors += 1;
+      if (tail < minCluster) miniQueue[tail++] = down;
+    }
+  }
+  if (col > 0) {
+    const left = idx - 1;
+    if (isCanopyPixel(raster[left] ?? 0)) {
+      neighbors += 1;
+      if (tail < minCluster) miniQueue[tail++] = left;
+    }
+  }
+  if (col + 1 < width) {
+    const right = idx + 1;
+    if (isCanopyPixel(raster[right] ?? 0)) {
+      neighbors += 1;
+      if (tail < minCluster) miniQueue[tail++] = right;
+    }
+  }
+
+  if (neighbors === 0) return false;
+  if (neighbors + 1 >= minCluster) return true;
+
+  head = 1;
+  while (head < tail && tail < minCluster) {
+    const cur = miniQueue[head++] ?? 0;
+    const r = Math.floor(cur / width);
+    const c = cur - r * width;
+
+    const tryPush = (next: number) => {
+      if (tail >= minCluster) return;
+      if (!isCanopyPixel(raster[next] ?? 0)) return;
+      for (let i = 0; i < tail; i += 1) {
+        if (miniQueue[i] === next) return;
+      }
+      miniQueue[tail++] = next;
+    };
+
+    if (r > 0) tryPush(cur - width);
+    if (r + 1 < height) tryPush(cur + width);
+    if (c > 0) tryPush(cur - 1);
+    if (c + 1 < width) tryPush(cur + 1);
+  }
+
+  return tail >= minCluster;
+}
+
+/**
  * Extracts validated tree/canopy candidates from a Web Mercator uint8 canopy
  * height raster window. Applies:
- *   1. Height threshold (>= 3 m, excluding nodata 255)
- *   2. 4-connected cluster filter (>= 4 pixels) to remove single-pixel noise
- *   3. Fast Mercator-space circle pre-filter + 20 m ground-meter cell bucketing
- *      so dense forests cover the full ~450 m privacy cell without starving
- *      users standing away from the grid center or blowing Worker CPU budgets.
+ *   1. Tight search-circle bounding box scan
+ *   2. Height threshold (>= 3 m, excluding nodata 255)
+ *   3. Fast O(1)-path 4-connected cluster filter (>= minClusterPixels)
+ *   4. Flat typed-array spatial bucketing (10 m ground cells) with adaptive
+ *      uniform thinning so dense forests cover the full search radius without
+ *      starving users standing away from the grid center or blowing CPU budgets.
  */
 export function extractCanopyTreesFromRaster(
   raster: Uint8Array,
@@ -42,7 +119,8 @@ export function extractCanopyTreesFromRaster(
   scaleX: number,
   scaleY: number,
   searchCenter: Coords,
-  maxRadiusMeters: number
+  maxRadiusMeters: number,
+  options?: CanopyExtractOptions
 ): TreeCandidate[] {
   if (width <= 0 || height <= 0 || raster.length < width * height) {
     return [];
@@ -51,7 +129,7 @@ export function extractCanopyTreesFromRaster(
     return [];
   }
 
-  const visited = new Uint8Array(width * height);
+  const minCluster = Math.max(1, Math.round(options?.minClusterPixels ?? MIN_CLUSTER_PIXELS));
   const centerMerc = wgs84ToMercator(searchCenter);
   const centerCol = (centerMerc.x - originMercatorX) / scaleX;
   const centerRow = (originMercatorY - centerMerc.y) / scaleY;
@@ -59,120 +137,147 @@ export function extractCanopyTreesFromRaster(
   const mercRadiusWithMargin = mercRadius * 1.05;
   const maxMercDistSq = mercRadiusWithMargin * mercRadiusWithMargin;
 
+  const colRadius = Math.ceil(mercRadiusWithMargin / scaleX);
+  const rowRadius = Math.ceil(mercRadiusWithMargin / scaleY);
+  const scanMinCol = Math.max(0, Math.floor(centerCol - colRadius));
+  const scanMaxCol = Math.min(width - 1, Math.ceil(centerCol + colRadius));
+  const scanMinRow = Math.max(0, Math.floor(centerRow - rowRadius));
+  const scanMaxRow = Math.min(height - 1, Math.ceil(centerRow + rowRadius));
+
+  if (scanMinCol > scanMaxCol || scanMinRow > scanMaxRow) {
+    return [];
+  }
+
   const dedupStepPxX = Math.max(
     1,
     Math.round(
-      DEDUP_CELL_METERS / Math.max(0.05, mercatorMetersToGroundMeters(scaleX, searchCenter.lat))
+      BASE_DEDUP_CELL_METERS / Math.max(0.05, mercatorMetersToGroundMeters(scaleX, searchCenter.lat))
     )
   );
   const dedupStepPxY = Math.max(
     1,
     Math.round(
-      DEDUP_CELL_METERS / Math.max(0.05, mercatorMetersToGroundMeters(scaleY, searchCenter.lat))
+      BASE_DEDUP_CELL_METERS / Math.max(0.05, mercatorMetersToGroundMeters(scaleY, searchCenter.lat))
     )
   );
 
-  // Map deduplicated ground cell -> best (closest-to-cell-center, tallest tiebreak) valid pixel
-  const cellRepresentatives = new Map<string, PixelSample>();
-  const queue = new Int32Array(width * height);
+  const bucketsX = Math.ceil(width / dedupStepPxX);
+  const bucketsY = Math.ceil(height / dedupStepPxY);
+  const numBuckets = bucketsX * bucketsY;
 
-  for (let startRow = 0; startRow < height; startRow += 1) {
-    const rowOffset = startRow * width;
-    for (let startCol = 0; startCol < width; startCol += 1) {
-      const startIdx = rowOffset + startCol;
-      if (visited[startIdx] !== 0) continue;
-      if (!isCanopyPixel(raster[startIdx] ?? 0)) continue;
+  const bucketHeight = new Uint8Array(numBuckets);
+  const bucketCol = new Int32Array(numBuckets);
+  const bucketRow = new Int32Array(numBuckets);
+  const bucketDistSq = new Float64Array(numBuckets);
+  const populated: number[] = [];
+  const miniQueue = new Int32Array(Math.max(4, minCluster));
 
-      let head = 0;
-      let tail = 0;
-      visited[startIdx] = 1;
-      queue[tail++] = startIdx;
+  for (let row = scanMinRow; row <= scanMaxRow; row += 1) {
+    const dyMerc = (row + 0.5 - centerRow) * scaleY;
+    const dyMercSq = dyMerc * dyMerc;
+    if (dyMercSq > maxMercDistSq) continue;
 
-      while (head < tail) {
-        const idx = queue[head++] ?? 0;
-        const r = Math.floor(idx / width);
-        const c = idx - r * width;
+    const rowOffset = row * width;
+    const byOffset = Math.floor(row / dedupStepPxY) * bucketsX;
 
-        if (r > 0) {
-          const up = idx - width;
-          if (visited[up] === 0 && isCanopyPixel(raster[up] ?? 0)) {
-            visited[up] = 1;
-            queue[tail++] = up;
-          }
-        }
-        if (r + 1 < height) {
-          const down = idx + width;
-          if (visited[down] === 0 && isCanopyPixel(raster[down] ?? 0)) {
-            visited[down] = 1;
-            queue[tail++] = down;
-          }
-        }
-        if (c > 0) {
-          const left = idx - 1;
-          if (visited[left] === 0 && isCanopyPixel(raster[left] ?? 0)) {
-            visited[left] = 1;
-            queue[tail++] = left;
-          }
-        }
-        if (c + 1 < width) {
-          const right = idx + 1;
-          if (visited[right] === 0 && isCanopyPixel(raster[right] ?? 0)) {
-            visited[right] = 1;
-            queue[tail++] = right;
-          }
-        }
-      }
+    for (let col = scanMinCol; col <= scanMaxCol; col += 1) {
+      const pxHeight = raster[rowOffset + col] ?? 0;
+      if (!isCanopyPixel(pxHeight)) continue;
 
-      if (tail < MIN_CLUSTER_PIXELS) {
+      const dxMerc = (col + 0.5 - centerCol) * scaleX;
+      const distMercSq = dxMerc * dxMerc + dyMercSq;
+      if (distMercSq > maxMercDistSq) continue;
+
+      const bx = Math.floor(col / dedupStepPxX);
+      const bucketIdx = byOffset + bx;
+      const existingHeight = bucketHeight[bucketIdx] ?? 0;
+
+      // Fast skip before cluster BFS if this pixel cannot beat the bucket's current best
+      if (
+        existingHeight > 0 &&
+        (pxHeight < existingHeight ||
+          (pxHeight === existingHeight && distMercSq >= (bucketDistSq[bucketIdx] ?? Infinity)))
+      ) {
         continue;
       }
 
-      for (let i = 0; i < tail; i += 1) {
-        const idx = queue[i] ?? 0;
-        const row = Math.floor(idx / width);
-        const col = idx - row * width;
-
-        const dxMerc = (col + 0.5 - centerCol) * scaleX;
-        const dyMerc = (row + 0.5 - centerRow) * scaleY;
-        const distMercSq = dxMerc * dxMerc + dyMerc * dyMerc;
-        if (distMercSq > maxMercDistSq) {
-          continue;
-        }
-
-        const pxHeight = raster[idx] ?? 0;
-        const bucketKey = `${Math.floor(col / dedupStepPxX)}:${Math.floor(row / dedupStepPxY)}`;
-        const existing = cellRepresentatives.get(bucketKey);
-        if (
-          !existing ||
-          pxHeight > existing.heightMeters ||
-          (pxHeight === existing.heightMeters && distMercSq < existing.distSqPx)
-        ) {
-          cellRepresentatives.set(bucketKey, {
-            col,
-            row,
-            heightMeters: pxHeight,
-            distSqPx: distMercSq,
-          });
-        }
+      if (!hasMinClusterPixels(raster, width, height, row, col, minCluster, miniQueue)) {
+        continue;
       }
+
+      if (existingHeight === 0) {
+        populated.push(bucketIdx);
+      }
+      bucketHeight[bucketIdx] = pxHeight;
+      bucketCol[bucketIdx] = col;
+      bucketRow[bucketIdx] = row;
+      bucketDistSq[bucketIdx] = distMercSq;
     }
   }
 
-  // Convert only deduplicated cell representatives to WGS84 and filter by exact geodesic distance
-  const verified: Array<{ sample: PixelSample; coords: Coords; distanceMeters: number }> = [];
-  for (const sample of cellRepresentatives.values()) {
-    const mercX = originMercatorX + (sample.col + 0.5) * scaleX;
-    const mercY = originMercatorY - (sample.row + 0.5) * scaleY;
+  let survivors = populated;
+
+  // Adaptively collapse populated buckets onto a coarser uniform grid when a
+  // dense forest exceeds MAX_CANDIDATES so coverage stays uniform to the edge.
+  if (survivors.length > MAX_CANDIDATES) {
+    let stride = Math.ceil(Math.sqrt(survivors.length / MAX_CANDIDATES));
+    while (survivors.length > MAX_CANDIDATES) {
+      const coarseX = Math.ceil(bucketsX / stride);
+      const coarseMap = new Map<number, number>();
+
+      for (let i = 0; i < populated.length; i += 1) {
+        const bIdx = populated[i] ?? 0;
+        const by = Math.floor(bIdx / bucketsX);
+        const bx = bIdx - by * bucketsX;
+        const cIdx = Math.floor(by / stride) * coarseX + Math.floor(bx / stride);
+
+        const prevIdx = coarseMap.get(cIdx);
+        if (prevIdx === undefined) {
+          coarseMap.set(cIdx, bIdx);
+          continue;
+        }
+        const hCur = bucketHeight[bIdx] ?? 0;
+        const hPrev = bucketHeight[prevIdx] ?? 0;
+        if (
+          hCur > hPrev ||
+          (hCur === hPrev && (bucketDistSq[bIdx] ?? Infinity) < (bucketDistSq[prevIdx] ?? Infinity))
+        ) {
+          coarseMap.set(cIdx, bIdx);
+        }
+      }
+
+      survivors = Array.from(coarseMap.values());
+      if (survivors.length <= MAX_CANDIDATES) break;
+      stride += 1;
+    }
+  }
+
+  // Convert only surviving representatives to WGS84 and filter by exact geodesic distance
+  const verified: Array<{
+    col: number;
+    row: number;
+    heightMeters: number;
+    coords: Coords;
+    distanceMeters: number;
+  }> = [];
+
+  for (let i = 0; i < survivors.length; i += 1) {
+    const bIdx = survivors[i] ?? 0;
+    const col = bucketCol[bIdx] ?? 0;
+    const row = bucketRow[bIdx] ?? 0;
+    const heightMeters = bucketHeight[bIdx] ?? 0;
+    const mercX = originMercatorX + (col + 0.5) * scaleX;
+    const mercY = originMercatorY - (row + 0.5) * scaleY;
     const coords = mercatorToWgs84({ x: mercX, y: mercY });
     const distanceMeters = haversineDistanceMeters(searchCenter, coords);
     if (distanceMeters <= maxRadiusMeters) {
-      verified.push({ sample, coords, distanceMeters });
+      verified.push({ col, row, heightMeters, coords, distanceMeters });
     }
   }
 
   verified.sort((a, b) => a.distanceMeters - b.distanceMeters);
 
-  return verified.slice(0, MAX_CANDIDATES).map(({ sample, coords }) => {
+  return verified.slice(0, MAX_CANDIDATES).map(({ heightMeters, coords }) => {
     const idLat = coords.lat.toFixed(6);
     const idLon = coords.lon.toFixed(6);
     return {
@@ -181,7 +286,7 @@ export function extractCanopyTreesFromRaster(
         lat: Number(idLat),
         lon: Number(idLon),
       },
-      heightMeters: sample.heightMeters,
+      heightMeters,
       source: 'chmv2' as const,
     };
   });

@@ -59,3 +59,16 @@ export function advanceContinuousRotation(currentVisualDeg: number, targetDeg: n
   const base = Number.isFinite(currentVisualDeg) ? currentVisualDeg : 0;
   return base + shortestAngleDelta(base, targetDeg);
 }
+
+/**
+ * Computes an exponential low-pass smoothing factor for an elapsed sample
+ * interval so compass responsiveness stays consistent across 10 Hz–60 Hz sensors.
+ */
+export function computeSmoothingAlpha(dtMs: number, timeConstantMs = 120): number {
+  if (!Number.isFinite(dtMs) || dtMs <= 0) {
+    return 0.28;
+  }
+  const safeTau = Math.max(1, Number.isFinite(timeConstantMs) ? timeConstantMs : 120);
+  const clampedDt = Math.max(1, Math.min(1000, dtMs));
+  return 1 - Math.exp(-clampedDt / safeTau);
+}
