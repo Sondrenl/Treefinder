@@ -43,9 +43,9 @@ const STATIC_RADAR_RINGS = [
   { size: '49%', opacity: 0.14 },
 ] as const;
 
-// Critically damped spring angular frequency (rad/s): calm ~0.6s ease-in-out
+// Critically damped spring angular frequency (rad/s): calm ~0.35s ease-in-out
 // settle with zero overshoot and seamless retargeting during live sensor ticks.
-const SPRING_OMEGA = 6.5;
+const SPRING_OMEGA = 10.0;
 const SETTLE_EPSILON = 0.05;
 
 interface SpringState {

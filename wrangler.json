@@ -22,6 +22,9 @@
       "custom_domain": true
     }
   ],
+  "vars": {
+    "CF_WEB_ANALYTICS_TOKEN": "39384d68f08a40f49e423db764c88573"
+  },
   "env": {
     "dev": {
       "name": "treefinder-dev",

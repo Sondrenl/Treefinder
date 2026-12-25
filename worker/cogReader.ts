@@ -10,11 +10,16 @@ import { extractCanopyTreesFromRaster } from './canopySearch.ts';
 const CHMV2_HOST = 'dataforgood-fb-data.s3.amazonaws.com';
 const CHMV2_BASE_PATH = '/forests/v2/global/dinov3_global_chm_v2_ml3/chm/';
 const QUADKEY_PATTERN = /^[0-3]{10}$/;
-const INITIAL_HEADER_BYTES = 36_864;
+const INITIAL_HEADER_BYTES = 81_920;
 const MAX_HEADER_BYTES = 131_072;
 const MAX_COMPRESSED_TILE_BYTES = 524_288;
+const MAX_COALESCED_RANGE_BYTES = 1_048_576;
+const MAX_RANGE_GAP_BYTES = 4_096;
+const MAX_TILES_PER_REQUEST = 9;
 const MAX_RASTER_DIM = 1024;
+const MAX_IFD_LEVELS = 16;
 const UPSTREAM_TIMEOUT_MS = 9_000;
+const HEADER_CACHE_TTL_SECONDS = 604_800;
 
 export interface CogMetadata {
   width: number;
@@ -36,10 +41,19 @@ export interface CogMetadata {
   tieJ: number;
 }
 
+interface CogLevel extends CogMetadata {
+  isOverview: boolean;
+}
+
 export interface ChmFetchResult {
   candidates: TreeCandidate[];
   tileFound: boolean;
   effectiveRadiusMeters: number;
+}
+
+export interface ChmHeaderCacheOptions {
+  edgeCache?: Cache | null;
+  ctx?: { waitUntil(promise: Promise<unknown>): void };
 }
 
 export function buildAllowedChmUrl(quadKey: string): string {
@@ -135,11 +149,10 @@ interface RawIfdEntry {
   inlineOffset: number;
 }
 
-function parseIfdEntries(view: DataView): {
+function parseTiffHeader(view: DataView): {
   littleEndian: boolean;
   isBigTiff: boolean;
-  entries: RawIfdEntry[];
-  requiredHeaderBytes: number;
+  firstIfdOffset: number;
 } {
   if (view.byteLength < 8) {
     throw new Error('TIFF header too short');
@@ -162,23 +175,47 @@ function parseIfdEntries(view: DataView): {
     throw new Error(`Invalid TIFF magic number: ${String(magic)}`);
   }
 
+  if (!isBigTiff) {
+    return { littleEndian, isBigTiff, firstIfdOffset: readUint32(view, 4, littleEndian) };
+  }
+
+  if (view.byteLength < 16) {
+    throw new Error('BigTIFF header too short');
+  }
+  const offsetSize = readUint16(view, 4, littleEndian);
+  if (offsetSize !== 8) {
+    throw new Error(`Unsupported BigTIFF offset size: ${String(offsetSize)}`);
+  }
+  return { littleEndian, isBigTiff, firstIfdOffset: readUint64AsNumber(view, 8, littleEndian) };
+}
+
+function parseIfdAtOffset(
+  view: DataView,
+  ifdOffset: number,
+  littleEndian: boolean,
+  isBigTiff: boolean
+): {
+  entries: RawIfdEntry[];
+  nextIfdOffset: number;
+  requiredHeaderBytes: number;
+} {
   const entries: RawIfdEntry[] = [];
   let requiredHeaderBytes = 0;
+  let nextIfdOffset = 0;
 
   if (!isBigTiff) {
-    const ifdOffset = readUint32(view, 4, littleEndian);
-    if (ifdOffset + 2 > view.byteLength) {
-      throw new Error('TIFF IFD0 offset extends beyond fetched header');
+    if (ifdOffset <= 0 || ifdOffset + 2 > view.byteLength) {
+      throw new Error('TIFF IFD offset extends beyond fetched header');
     }
     const entryCount = readUint16(view, ifdOffset, littleEndian);
     if (entryCount > 256) {
-      throw new Error('TIFF IFD0 entry count exceeds limit');
+      throw new Error('TIFF IFD entry count exceeds limit');
     }
     const tableEnd = ifdOffset + 2 + entryCount * 12;
-    if (tableEnd > view.byteLength) {
-      throw new Error('TIFF IFD0 entries extend beyond fetched header');
+    if (tableEnd + 4 > view.byteLength) {
+      throw new Error('TIFF IFD entries extend beyond fetched header');
     }
-    requiredHeaderBytes = tableEnd;
+    requiredHeaderBytes = tableEnd + 4;
 
     for (let i = 0; i < entryCount; i += 1) {
       const pos = ifdOffset + 2 + i * 12;
@@ -192,27 +229,20 @@ function parseIfdEntries(view: DataView): {
       }
       entries.push({ tag, fieldType, count, valueOrOffset, inlineOffset: pos + 8 });
     }
+    nextIfdOffset = readUint32(view, tableEnd, littleEndian);
   } else {
-    if (view.byteLength < 16) {
-      throw new Error('BigTIFF header too short');
-    }
-    const offsetSize = readUint16(view, 4, littleEndian);
-    if (offsetSize !== 8) {
-      throw new Error(`Unsupported BigTIFF offset size: ${String(offsetSize)}`);
-    }
-    const ifdOffset = readUint64AsNumber(view, 8, littleEndian);
-    if (ifdOffset + 8 > view.byteLength) {
-      throw new Error('BigTIFF IFD0 offset extends beyond fetched header');
+    if (ifdOffset <= 0 || ifdOffset + 8 > view.byteLength) {
+      throw new Error('BigTIFF IFD offset extends beyond fetched header');
     }
     const entryCount = readUint64AsNumber(view, ifdOffset, littleEndian);
     if (entryCount > 256) {
-      throw new Error('BigTIFF IFD0 entry count exceeds limit');
+      throw new Error('BigTIFF IFD entry count exceeds limit');
     }
     const tableEnd = ifdOffset + 8 + entryCount * 20;
-    if (tableEnd > view.byteLength) {
-      throw new Error('BigTIFF IFD0 entries extend beyond fetched header');
+    if (tableEnd + 8 > view.byteLength) {
+      throw new Error('BigTIFF IFD entries extend beyond fetched header');
     }
-    requiredHeaderBytes = tableEnd;
+    requiredHeaderBytes = tableEnd + 8;
 
     for (let i = 0; i < entryCount; i += 1) {
       const pos = ifdOffset + 8 + i * 20;
@@ -226,21 +256,26 @@ function parseIfdEntries(view: DataView): {
       }
       entries.push({ tag, fieldType, count, valueOrOffset, inlineOffset: pos + 12 });
     }
+    nextIfdOffset = readUint64AsNumber(view, tableEnd, littleEndian);
   }
 
-  return { littleEndian, isBigTiff, entries, requiredHeaderBytes };
+  return { entries, nextIfdOffset, requiredHeaderBytes };
 }
 
 function getRequiredHeaderLength(buffer: ArrayBuffer): number {
-  const { requiredHeaderBytes } = parseIfdEntries(new DataView(buffer));
+  const view = new DataView(buffer);
+  const { littleEndian, isBigTiff, firstIfdOffset } = parseTiffHeader(view);
+  const { requiredHeaderBytes } = parseIfdAtOffset(view, firstIfdOffset, littleEndian, isBigTiff);
   return requiredHeaderBytes;
 }
 
-export function parseCogMetadata(buffer: ArrayBuffer): CogMetadata {
-  const view = new DataView(buffer);
-  const { littleEndian, isBigTiff, entries } = parseIfdEntries(view);
+function buildEntryReaders(
+  view: DataView,
+  entries: RawIfdEntry[],
+  littleEndian: boolean,
+  isBigTiff: boolean
+) {
   const inlineLimit = isBigTiff ? 8 : 4;
-
   const byTag = new Map<number, RawIfdEntry>();
   for (const entry of entries) {
     byTag.set(entry.tag, entry);
@@ -274,6 +309,18 @@ export function parseCogMetadata(buffer: ArrayBuffer): CogMetadata {
     return readNumericArray(view, offset, entry.count, entry.fieldType, littleEndian);
   };
 
+  return { readSingle, readArray };
+}
+
+function parseIfdMetadata(
+  view: DataView,
+  entries: RawIfdEntry[],
+  littleEndian: boolean,
+  isBigTiff: boolean,
+  baseIfd?: CogMetadata
+): CogMetadata {
+  const { readSingle, readArray } = buildEntryReaders(view, entries, littleEndian, isBigTiff);
+
   const width = readSingle(256);
   const height = readSingle(257);
   const bitsPerSample = readSingle(258, 8);
@@ -305,14 +352,34 @@ export function parseCogMetadata(buffer: ArrayBuffer): CogMetadata {
     throw new Error('TIFF tile offset/count array length mismatch');
   }
 
-  const pixelScale = readArray(33550);
-  const tiepoint = readArray(33922);
-  if (pixelScale.length < 2 || tiepoint.length < 6) {
-    throw new Error('Missing GeoTIFF ModelPixelScale or ModelTiepoint');
+  let scaleX: number;
+  let scaleY: number;
+  let tieI: number;
+  let tieJ: number;
+  let tieX: number;
+  let tieY: number;
+
+  if (baseIfd) {
+    scaleX = baseIfd.scaleX * (baseIfd.width / width);
+    scaleY = baseIfd.scaleY * (baseIfd.height / height);
+    tieI = baseIfd.tieI * (width / baseIfd.width);
+    tieJ = baseIfd.tieJ * (height / baseIfd.height);
+    tieX = baseIfd.tieX;
+    tieY = baseIfd.tieY;
+  } else {
+    const pixelScale = readArray(33550);
+    const tiepoint = readArray(33922);
+    if (pixelScale.length < 2 || tiepoint.length < 6) {
+      throw new Error('Missing GeoTIFF ModelPixelScale or ModelTiepoint');
+    }
+    scaleX = pixelScale[0] ?? 0;
+    scaleY = pixelScale[1] ?? 0;
+    tieI = tiepoint[0] ?? 0;
+    tieJ = tiepoint[1] ?? 0;
+    tieX = tiepoint[3] ?? 0;
+    tieY = tiepoint[4] ?? 0;
   }
 
-  const scaleX = pixelScale[0] ?? 0;
-  const scaleY = pixelScale[1] ?? 0;
   if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) {
     throw new Error('Invalid GeoTIFF pixel scale');
   }
@@ -331,11 +398,77 @@ export function parseCogMetadata(buffer: ArrayBuffer): CogMetadata {
     tileByteCounts,
     scaleX,
     scaleY,
-    tieI: tiepoint[0] ?? 0,
-    tieJ: tiepoint[1] ?? 0,
-    tieX: tiepoint[3] ?? 0,
-    tieY: tiepoint[4] ?? 0,
+    tieI,
+    tieJ,
+    tieX,
+    tieY,
   };
+}
+
+export function parseCogMetadata(buffer: ArrayBuffer): CogMetadata {
+  const view = new DataView(buffer);
+  const { littleEndian, isBigTiff, firstIfdOffset } = parseTiffHeader(view);
+  const { entries } = parseIfdAtOffset(view, firstIfdOffset, littleEndian, isBigTiff);
+  return parseIfdMetadata(view, entries, littleEndian, isBigTiff);
+}
+
+function parseCogLevels(buffer: ArrayBuffer): CogLevel[] {
+  const view = new DataView(buffer);
+  const { littleEndian, isBigTiff, firstIfdOffset } = parseTiffHeader(view);
+  const firstIfd = parseIfdAtOffset(view, firstIfdOffset, littleEndian, isBigTiff);
+  const ifd0 = parseIfdMetadata(view, firstIfd.entries, littleEndian, isBigTiff);
+  const levels: CogLevel[] = [{ ...ifd0, isOverview: false }];
+
+  let nextOffset = firstIfd.nextIfdOffset;
+  let seen = 1;
+  while (nextOffset > 0 && seen < MAX_IFD_LEVELS) {
+    seen += 1;
+    try {
+      const parsed = parseIfdAtOffset(view, nextOffset, littleEndian, isBigTiff);
+      nextOffset = parsed.nextIfdOffset;
+
+      const { readSingle } = buildEntryReaders(view, parsed.entries, littleEndian, isBigTiff);
+      const subfileType = readSingle(254, 0);
+      // Skip bitmask IFDs (e.g., CHMv2 IFD1 with NewSubfileType=4, 1-bit mask)
+      if ((subfileType & 4) !== 0) continue;
+
+      const bps = readSingle(258, 8);
+      const spp = readSingle(277, 1);
+      const width = readSingle(256, 0);
+      const height = readSingle(257, 0);
+      if (
+        bps !== 8 ||
+        spp !== 1 ||
+        width <= 0 ||
+        height <= 0 ||
+        width >= ifd0.width ||
+        height >= ifd0.height
+      ) {
+        continue;
+      }
+
+      const ovMeta = parseIfdMetadata(view, parsed.entries, littleEndian, isBigTiff, ifd0);
+      levels.push({ ...ovMeta, isOverview: true });
+    } catch {
+      // Stop walking cleanly if an overview IFD extends past the fetched header buffer
+      break;
+    }
+  }
+
+  // Sort finest-to-coarsest so selection picks the highest resolution that fits MAX_RASTER_DIM
+  levels.sort((a, b) => a.scaleX - b.scaleX);
+  return levels;
+}
+
+function selectCogLevel(levels: CogLevel[], mercRadius: number): CogLevel {
+  for (const level of levels) {
+    const diameterX = Math.ceil(mercRadius / level.scaleX) * 2 + 2;
+    const diameterY = Math.ceil(mercRadius / level.scaleY) * 2 + 2;
+    if (diameterX <= MAX_RASTER_DIM && diameterY <= MAX_RASTER_DIM) {
+      return level;
+    }
+  }
+  return levels[levels.length - 1] ?? (levels[0] as CogLevel);
 }
 
 function undoHorizontalDifferencing(data: Uint8Array, width: number, height: number): void {
@@ -478,18 +611,90 @@ async function fetchRangeBytes(
   return { status: response.status, buffer };
 }
 
-export async function fetchChmTrees(
-  center: Coords,
-  radiusMeters: number,
-  fetchImpl: typeof fetch = fetch
-): Promise<ChmFetchResult> {
-  const clampedRadius = Math.max(100, Math.min(1500, radiusMeters));
-  const quadKey = coordsToQuadKey(center, 10);
-  const url = buildAllowedChmUrl(quadKey);
+interface SelectedTile {
+  tx: number;
+  ty: number;
+  byteOffset: number;
+  byteCount: number;
+}
+
+interface RangeRun {
+  start: number;
+  endInclusive: number;
+  tiles: SelectedTile[];
+}
+
+function coalesceTileRanges(tiles: SelectedTile[]): RangeRun[] {
+  if (tiles.length === 0) return [];
+  const sorted = [...tiles].sort((a, b) => a.byteOffset - b.byteOffset);
+  const runs: RangeRun[] = [];
+
+  for (const tile of sorted) {
+    const tileEnd = tile.byteOffset + tile.byteCount;
+    const current = runs[runs.length - 1];
+    if (current) {
+      const currentEnd = current.endInclusive + 1;
+      const gap = tile.byteOffset - currentEnd;
+      const mergedLength = tileEnd - current.start;
+      if (gap >= 0 && gap <= MAX_RANGE_GAP_BYTES && mergedLength <= MAX_COALESCED_RANGE_BYTES) {
+        current.endInclusive = tileEnd - 1;
+        current.tiles.push(tile);
+        continue;
+      }
+    }
+    runs.push({
+      start: tile.byteOffset,
+      endInclusive: tileEnd - 1,
+      tiles: [tile],
+    });
+  }
+
+  return runs;
+}
+
+function clampCenteredWindow(
+  minIdx: number,
+  maxIdx: number,
+  centerFloat: number,
+  maxDim: number,
+  limit: number
+): { origin: number; size: number } {
+  const clampedMin = Math.max(0, minIdx);
+  const clampedMax = Math.min(limit - 1, maxIdx);
+  if (clampedMax - clampedMin + 1 <= maxDim) {
+    return { origin: clampedMin, size: clampedMax - clampedMin + 1 };
+  }
+  const half = maxDim / 2;
+  const origin = Math.max(0, Math.min(limit - maxDim, Math.floor(centerFloat - half)));
+  return { origin, size: Math.min(maxDim, limit) };
+}
+
+async function loadCogHeaderBuffer(
+  quadKey: string,
+  url: string,
+  fetchImpl: typeof fetch,
+  cacheOptions?: ChmHeaderCacheOptions
+): Promise<{ status: number; buffer: ArrayBuffer }> {
+  const edgeCache = cacheOptions?.edgeCache ?? null;
+  const headerCacheKey = edgeCache
+    ? new Request(`https://treefinder-cog-cache.internal/chmv2/header/v1/${quadKey}`, {
+        method: 'GET',
+      })
+    : null;
+
+  if (edgeCache && headerCacheKey) {
+    const cachedHeader = await edgeCache.match(headerCacheKey);
+    if (cachedHeader) {
+      const cachedBuf = await cachedHeader.arrayBuffer();
+      if (cachedBuf.byteLength >= 8) {
+        return { status: 200, buffer: cachedBuf };
+      }
+    }
+  }
 
   let headerResult = await fetchRangeBytes(url, 0, INITIAL_HEADER_BYTES - 1, fetchImpl);
   if (headerResult.status === 404) {
-    return { candidates: [], tileFound: false, effectiveRadiusMeters: 0 };
+    return headerResult;
   }
 
   const requiredBytes = getRequiredHeaderLength(headerResult.buffer);
@@ -499,116 +704,181 @@ export async function fetchChmTrees(
   if (requiredBytes > headerResult.buffer.byteLength) {
     headerResult = await fetchRangeBytes(url, 0, requiredBytes - 1, fetchImpl);
     if (headerResult.status === 404) {
-      return { candidates: [], tileFound: false, effectiveRadiusMeters: 0 };
+      return headerResult;
     }
   }
 
-  const meta = parseCogMetadata(headerResult.buffer);
+  // Workers Cache API does not cache 206 responses; store the header buffer as 200.
+  if (edgeCache && headerCacheKey) {
+    const putPromise = edgeCache
+      .put(
+        headerCacheKey,
+        new Response(headerResult.buffer.slice(0), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Cache-Control': `public, max-age=${String(HEADER_CACHE_TTL_SECONDS)}`,
+          },
+        })
+      )
+      .catch(() => {
+        // Non-fatal edge cache write failure
+      });
+    if (cacheOptions?.ctx) {
+      cacheOptions.ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
+  }
+
+  return headerResult;
+}
+
+export async function fetchChmTrees(
+  center: Coords,
+  radiusMeters: number,
+  fetchImpl: typeof fetch = fetch,
+  cacheOptions?: ChmHeaderCacheOptions
+): Promise<ChmFetchResult> {
+  const clampedRadius = Math.max(100, Math.min(1500, radiusMeters));
+  const quadKey = coordsToQuadKey(center, 10);
+  const url = buildAllowedChmUrl(quadKey);
+
+  const headerResult = await loadCogHeaderBuffer(quadKey, url, fetchImpl, cacheOptions);
+  if (headerResult.status === 404) {
+    return { candidates: [], tileFound: false, effectiveRadiusMeters: 0 };
+  }
+
+  const levels = parseCogLevels(headerResult.buffer);
   const centerMerc = wgs84ToMercator(center);
   const mercRadius = groundMetersToMercatorMeters(clampedRadius, center.lat);
+  const level = selectCogLevel(levels, mercRadius);
 
-  const worldColFloat = (centerMerc.x - meta.tieX) / meta.scaleX + meta.tieI;
-  const worldRowFloat = (meta.tieY - centerMerc.y) / meta.scaleY + meta.tieJ;
-  const colRadius = Math.ceil(mercRadius / meta.scaleX);
-  const rowRadius = Math.ceil(mercRadius / meta.scaleY);
+  const worldColFloat = (centerMerc.x - level.tieX) / level.scaleX + level.tieI;
+  const worldRowFloat = (level.tieY - centerMerc.y) / level.scaleY + level.tieJ;
+  const colRadius = Math.ceil(mercRadius / level.scaleX);
+  const rowRadius = Math.ceil(mercRadius / level.scaleY);
 
-  const minCol = Math.max(0, Math.floor(worldColFloat - colRadius));
-  const maxCol = Math.min(meta.width - 1, Math.ceil(worldColFloat + colRadius));
-  const minRow = Math.max(0, Math.floor(worldRowFloat - rowRadius));
-  const maxRow = Math.min(meta.height - 1, Math.ceil(worldRowFloat + rowRadius));
+  const rawMinCol = Math.floor(worldColFloat - colRadius);
+  const rawMaxCol = Math.ceil(worldColFloat + colRadius);
+  const rawMinRow = Math.floor(worldRowFloat - rowRadius);
+  const rawMaxRow = Math.ceil(worldRowFloat + rowRadius);
 
-  if (minCol > maxCol || minRow > maxRow) {
+  if (rawMaxCol < 0 || rawMinCol >= level.width || rawMaxRow < 0 || rawMinRow >= level.height) {
     return { candidates: [], tileFound: true, effectiveRadiusMeters: 0 };
   }
 
-  // Always select a contiguous tile span (up to 2x2) centered on the user's sub-tile
-  // position so no fetched tile is ever silently clipped by MAX_RASTER_DIM.
-  const maxTilesX = Math.max(1, Math.floor(MAX_RASTER_DIM / meta.tileWidth));
-  const maxTilesY = Math.max(1, Math.floor(MAX_RASTER_DIM / meta.tileHeight));
-  const spanX = Math.min(
-    maxTilesX,
-    Math.min(meta.tilesAcross, Math.floor(maxCol / meta.tileWidth) - Math.floor(minCol / meta.tileWidth) + 1)
-  );
-  const spanY = Math.min(
-    maxTilesY,
-    Math.min(meta.tilesDown, Math.floor(maxRow / meta.tileHeight) - Math.floor(minRow / meta.tileHeight) + 1)
-  );
+  // Tight non-tile-aligned window cropping centered on the cell center so
+  // users near tile seams get the full search radius instead of tile-clipped windows.
+  const winX = clampCenteredWindow(rawMinCol, rawMaxCol, worldColFloat, MAX_RASTER_DIM, level.width);
+  const winY = clampCenteredWindow(rawMinRow, rawMaxRow, worldRowFloat, MAX_RASTER_DIM, level.height);
+  let rawOriginCol = winX.origin;
+  let rawWidth = winX.size;
+  let rawOriginRow = winY.origin;
+  let rawHeight = winY.size;
 
-  const centerTileX = worldColFloat / meta.tileWidth;
-  const centerTileY = worldRowFloat / meta.tileHeight;
+  const tileSpan = () => {
+    const startTileX = Math.floor(rawOriginCol / level.tileWidth);
+    const endTileX = Math.floor((rawOriginCol + rawWidth - 1) / level.tileWidth);
+    const startTileY = Math.floor(rawOriginRow / level.tileHeight);
+    const endTileY = Math.floor((rawOriginRow + rawHeight - 1) / level.tileHeight);
+    return {
+      startTileX,
+      endTileX,
+      startTileY,
+      endTileY,
+      count: (endTileX - startTileX + 1) * (endTileY - startTileY + 1),
+    };
+  };
 
-  const startTileX = Math.max(
-    0,
-    Math.min(meta.tilesAcross - spanX, Math.floor(centerTileX - spanX / 2 + 0.5))
-  );
-  const startTileY = Math.max(
-    0,
-    Math.min(meta.tilesDown - spanY, Math.floor(centerTileY - spanY / 2 + 0.5))
-  );
+  let span = tileSpan();
+  while (span.count > MAX_TILES_PER_REQUEST && (rawWidth > 1 || rawHeight > 1)) {
+    const nextW = Math.max(1, Math.floor(rawWidth * 0.85));
+    const nextH = Math.max(1, Math.floor(rawHeight * 0.85));
+    rawOriginCol = Math.max(0, Math.min(level.width - nextW, Math.floor(worldColFloat - nextW / 2)));
+    rawOriginRow = Math.max(0, Math.min(level.height - nextH, Math.floor(worldRowFloat - nextH / 2)));
+    rawWidth = nextW;
+    rawHeight = nextH;
+    span = tileSpan();
+  }
 
-  const selectedTiles: Array<{ tx: number; ty: number }> = [];
-  for (let ty = startTileY; ty < startTileY + spanY; ty += 1) {
-    for (let tx = startTileX; tx < startTileX + spanX; tx += 1) {
-      selectedTiles.push({ tx, ty });
+  const selectedTiles: SelectedTile[] = [];
+  for (let ty = span.startTileY; ty <= span.endTileY; ty += 1) {
+    for (let tx = span.startTileX; tx <= span.endTileX; tx += 1) {
+      const tileIndex = ty * level.tilesAcross + tx;
+      const byteOffset = level.tileOffsets[tileIndex] ?? 0;
+      const byteCount = level.tileByteCounts[tileIndex] ?? 0;
+      if (byteOffset <= 0 || byteCount <= 0) continue;
+      if (byteCount > MAX_COMPRESSED_TILE_BYTES) {
+        throw new Error('COG tile exceeds maximum allowed compressed size');
+      }
+      selectedTiles.push({ tx, ty, byteOffset, byteCount });
     }
   }
 
-  const rawOriginCol = startTileX * meta.tileWidth;
-  const rawOriginRow = startTileY * meta.tileHeight;
-  const rawWidth = Math.min(MAX_RASTER_DIM, spanX * meta.tileWidth);
-  const rawHeight = Math.min(MAX_RASTER_DIM, spanY * meta.tileHeight);
-
-  // Honest effective radius guaranteed within the contiguous tile window
-  const leftDistMerc = Math.max(0, (worldColFloat - rawOriginCol) * meta.scaleX);
-  const rightDistMerc = Math.max(0, (rawOriginCol + rawWidth - worldColFloat) * meta.scaleX);
-  const topDistMerc = Math.max(0, (worldRowFloat - rawOriginRow) * meta.scaleY);
-  const bottomDistMerc = Math.max(0, (rawOriginRow + rawHeight - worldRowFloat) * meta.scaleY);
+  // Honest effective radius guaranteed within the tight cropped window
+  const leftDistMerc = Math.max(0, (worldColFloat - rawOriginCol) * level.scaleX);
+  const rightDistMerc = Math.max(0, (rawOriginCol + rawWidth - worldColFloat) * level.scaleX);
+  const topDistMerc = Math.max(0, (worldRowFloat - rawOriginRow) * level.scaleY);
+  const bottomDistMerc = Math.max(0, (rawOriginRow + rawHeight - worldRowFloat) * level.scaleY);
   const minWindowHalfMerc = Math.min(leftDistMerc, rightDistMerc, topDistMerc, bottomDistMerc);
   const effectiveRadiusMeters = Math.round(
     Math.min(clampedRadius, Math.max(0, mercatorMetersToGroundMeters(minWindowHalfMerc, center.lat)))
   );
 
   const merged = new Uint8Array(rawWidth * rawHeight);
+  const rangeRuns = coalesceTileRanges(selectedTiles);
 
   await Promise.all(
-    selectedTiles.map(async ({ tx, ty }) => {
-      const tileIndex = ty * meta.tilesAcross + tx;
-      const byteOffset = meta.tileOffsets[tileIndex] ?? 0;
-      const byteCount = meta.tileByteCounts[tileIndex] ?? 0;
-      if (byteOffset <= 0 || byteCount <= 0) return;
-      if (byteCount > MAX_COMPRESSED_TILE_BYTES) {
-        throw new Error('COG tile exceeds maximum allowed compressed size');
-      }
+    rangeRuns.map(async (run) => {
+      const runRes = await fetchRangeBytes(url, run.start, run.endInclusive, fetchImpl);
+      if (runRes.status === 404) return;
+      const runBytes = new Uint8Array(runRes.buffer);
 
-      const tileRes = await fetchRangeBytes(url, byteOffset, byteOffset + byteCount - 1, fetchImpl);
-      if (tileRes.status === 404) return;
+      await Promise.all(
+        run.tiles.map(async (tile) => {
+          const sliceStart = tile.byteOffset - run.start;
+          const sliceEnd = sliceStart + tile.byteCount;
+          if (sliceStart < 0 || sliceEnd > runBytes.byteLength) {
+            throw new Error('COG coalesced range response is truncated');
+          }
 
-      const decoded = await decompressTileBytes(
-        new Uint8Array(tileRes.buffer),
-        meta.compression,
-        meta.predictor,
-        meta.tileWidth,
-        meta.tileHeight
+          const decoded = await decompressTileBytes(
+            runBytes.subarray(sliceStart, sliceEnd),
+            level.compression,
+            level.predictor,
+            level.tileWidth,
+            level.tileHeight
+          );
+
+          const tileOriginX = tile.tx * level.tileWidth;
+          const tileOriginY = tile.ty * level.tileHeight;
+          const overlapMinX = Math.max(rawOriginCol, tileOriginX);
+          const overlapMaxX = Math.min(rawOriginCol + rawWidth, tileOriginX + level.tileWidth);
+          const overlapMinY = Math.max(rawOriginRow, tileOriginY);
+          const overlapMaxY = Math.min(rawOriginRow + rawHeight, tileOriginY + level.tileHeight);
+
+          const copyW = overlapMaxX - overlapMinX;
+          const copyH = overlapMaxY - overlapMinY;
+          if (copyW <= 0 || copyH <= 0) return;
+
+          const srcStartX = overlapMinX - tileOriginX;
+          const srcStartY = overlapMinY - tileOriginY;
+          const dstStartX = overlapMinX - rawOriginCol;
+          const dstStartY = overlapMinY - rawOriginRow;
+
+          for (let r = 0; r < copyH; r += 1) {
+            const srcStart = (srcStartY + r) * level.tileWidth + srcStartX;
+            const dstStart = (dstStartY + r) * rawWidth + dstStartX;
+            merged.set(decoded.subarray(srcStart, srcStart + copyW), dstStart);
+          }
+        })
       );
-
-      const destStartX = tx * meta.tileWidth - rawOriginCol;
-      const destStartY = ty * meta.tileHeight - rawOriginRow;
-      if (destStartX < 0 || destStartY < 0 || destStartX >= rawWidth || destStartY >= rawHeight) {
-        return;
-      }
-
-      const copyW = Math.min(meta.tileWidth, rawWidth - destStartX);
-      const copyH = Math.min(meta.tileHeight, rawHeight - destStartY);
-      for (let r = 0; r < copyH; r += 1) {
-        const srcStart = r * meta.tileWidth;
-        const dstStart = (destStartY + r) * rawWidth + destStartX;
-        merged.set(decoded.subarray(srcStart, srcStart + copyW), dstStart);
-      }
     })
   );
 
-  const originMercatorX = meta.tieX + (rawOriginCol - meta.tieI) * meta.scaleX;
-  const originMercatorY = meta.tieY - (rawOriginRow - meta.tieJ) * meta.scaleY;
+  const originMercatorX = level.tieX + (rawOriginCol - level.tieI) * level.scaleX;
+  const originMercatorY = level.tieY - (rawOriginRow - level.tieJ) * level.scaleY;
 
   const candidates = extractCanopyTreesFromRaster(
     merged,
@@ -616,10 +886,11 @@ export async function fetchChmTrees(
     rawHeight,
     originMercatorX,
     originMercatorY,
-    meta.scaleX,
-    meta.scaleY,
+    level.scaleX,
+    level.scaleY,
     center,
-    clampedRadius
+    clampedRadius,
+    { minClusterPixels: level.isOverview ? 2 : 4 }
   );
 
   return {

@@ -271,4 +271,208 @@ describe('COG Reader allowlist, parsing, and canopy extraction', () => {
     expect(trees.length).toBeGreaterThan(80);
     expect(maxDistance).toBeGreaterThan(100);
   });
+
+  it('selects overview IFD while skipping mask IFD and coalesces adjacent tile ranges', async () => {
+    const center = { lat: 59.9139, lon: 10.7522 };
+    const centerMerc = wgs84ToMercator(center);
+    // IFD0: 2048x2048 at scale 2.0 m/px (diameter for r=1200m at 60°N is ~2400px > MAX_RASTER_DIM=1024)
+    // IFD1: mask IFD (NewSubfileType=4, BitsPerSample=1) — MUST be skipped
+    // IFD2: 1024x1024 overview (4x 512x512 tiles) at effective scale 4.0 m/px (fits inside 1024px)
+    const ifd0W = 2048;
+    const ifd0H = 2048;
+    const scale0 = 2.0;
+    const tieX = centerMerc.x - (ifd0W / 2) * scale0;
+    const tieY = centerMerc.y + (ifd0H / 2) * scale0;
+
+    const ovW = 1024;
+    const ovH = 1024;
+    const tileW = 512;
+    const tileH = 512;
+    const ovTiles = [0, 1, 2, 3].map((i) => {
+      const px = new Uint8Array(tileW * tileH);
+      // Place a 2x2 canopy cluster near the center seam in tile 0 (bottom-right corner)
+      if (i === 0) {
+        px[500 * tileW + 500] = 17;
+        px[500 * tileW + 501] = 18;
+        px[501 * tileW + 500] = 16;
+        px[501 * tileW + 501] = 17;
+      }
+      return deflateSync(Buffer.from(px));
+    });
+
+    const headerReserve = 2048;
+    const gap = 68;
+    const ovOffsets: number[] = [];
+    const ovCounts: number[] = [];
+    let cursor = headerReserve;
+    for (const tile of ovTiles) {
+      ovOffsets.push(cursor);
+      ovCounts.push(tile.byteLength);
+      cursor += tile.byteLength + gap;
+    }
+
+    const totalLen = cursor;
+    const out = new ArrayBuffer(totalLen);
+    const view = new DataView(out);
+    const bytes = new Uint8Array(out);
+
+    view.setUint8(0, 0x49);
+    view.setUint8(1, 0x49);
+    view.setUint16(2, 42, true);
+
+    const ifd0Off = 8;
+    const ifd0Entries = 12;
+    const ifd0End = ifd0Off + 2 + ifd0Entries * 12 + 4;
+    const scaleOff = ifd0End;
+    const tieOff = scaleOff + 24;
+    const ifd1Off = tieOff + 48; // mask IFD
+    const ifd1Entries = 4;
+    const ifd1End = ifd1Off + 2 + ifd1Entries * 12 + 4;
+    const ifd2Off = ifd1End; // overview IFD
+    const ifd2Entries = 11;
+    const ifd2End = ifd2Off + 2 + ifd2Entries * 12 + 4;
+    const ifd0TileOffArr = ifd2End; // 16 uint32 entries (4x4)
+    const ifd0TileCntArr = ifd0TileOffArr + 16 * 4;
+    const ifd2TileOffArr = ifd0TileCntArr + 16 * 4; // 4 uint32 entries (2x2)
+    const ifd2TileCntArr = ifd2TileOffArr + 4 * 4;
+
+    view.setUint32(4, ifd0Off, true);
+
+    let pos = ifd0Off;
+    const write = (tag: number, type: number, count: number, value: number) => {
+      view.setUint16(pos, tag, true);
+      view.setUint16(pos + 2, type, true);
+      view.setUint32(pos + 4, count, true);
+      if (type === 3 && count === 1) {
+        view.setUint16(pos + 8, value, true);
+      } else {
+        view.setUint32(pos + 8, value, true);
+      }
+      pos += 12;
+    };
+
+    // IFD0
+    view.setUint16(pos, ifd0Entries, true);
+    pos += 2;
+    write(256, 3, 1, ifd0W);
+    write(257, 3, 1, ifd0H);
+    write(258, 3, 1, 8);
+    write(259, 3, 1, 8);
+    write(277, 3, 1, 1);
+    write(317, 3, 1, 1);
+    write(322, 3, 1, tileW);
+    write(323, 3, 1, tileH);
+    write(324, 4, 16, ifd0TileOffArr);
+    write(325, 4, 16, ifd0TileCntArr);
+    write(33550, 12, 3, scaleOff);
+    write(33922, 12, 6, tieOff);
+    view.setUint32(pos, ifd1Off, true);
+
+    view.setFloat64(scaleOff, scale0, true);
+    view.setFloat64(scaleOff + 8, scale0, true);
+    view.setFloat64(tieOff + 24, tieX, true);
+    view.setFloat64(tieOff + 32, tieY, true);
+
+    // IFD1 (mask, subfile=4, bps=1)
+    pos = ifd1Off;
+    view.setUint16(pos, ifd1Entries, true);
+    pos += 2;
+    write(254, 4, 1, 4);
+    write(256, 3, 1, ifd0W);
+    write(257, 3, 1, ifd0H);
+    write(258, 3, 1, 1);
+    view.setUint32(pos, ifd2Off, true);
+
+    // IFD2 (overview 1024x1024, subfile=1, bps=8)
+    pos = ifd2Off;
+    view.setUint16(pos, ifd2Entries, true);
+    pos += 2;
+    write(254, 4, 1, 1);
+    write(256, 3, 1, ovW);
+    write(257, 3, 1, ovH);
+    write(258, 3, 1, 8);
+    write(259, 3, 1, 8);
+    write(277, 3, 1, 1);
+    write(317, 3, 1, 1);
+    write(322, 3, 1, tileW);
+    write(323, 3, 1, tileH);
+    write(324, 4, 4, ifd2TileOffArr);
+    write(325, 4, 4, ifd2TileCntArr);
+    view.setUint32(pos, 0, true);
+
+    for (let i = 0; i < 4; i += 1) {
+      view.setUint32(ifd2TileOffArr + i * 4, ovOffsets[i] ?? 0, true);
+      view.setUint32(ifd2TileCntArr + i * 4, ovCounts[i] ?? 0, true);
+      const tile = ovTiles[i];
+      if (tile) bytes.set(tile, ovOffsets[i] ?? 0);
+    }
+
+    const rangeRequests: string[] = [];
+    const stubFetch: typeof fetch = async (_input, init) => {
+      expect(init?.cache).toBe('no-store');
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      rangeRequests.push(rangeHeader);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      if (!match) return new Response('Bad Range', { status: 400 });
+      const start = Number(match[1]);
+      const end = Math.min(bytes.byteLength - 1, Number(match[2]));
+      return new Response(bytes.slice(start, end + 1), { status: 206 });
+    };
+
+    const store = new Map<string, Response>();
+    const mockCache = {
+      match: async (req: RequestInfo | URL) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        const found = store.get(key);
+        return found ? found.clone() : undefined;
+      },
+      put: async (req: RequestInfo | URL, res: Response) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        store.set(key, res.clone());
+      },
+    } as unknown as Cache;
+
+    // First lookup: 1 header Range + 1 coalesced tile Range (all 4 tiles separated by 68-byte gaps)
+    const first = await fetchChmTrees(center, 1200, stubFetch, { edgeCache: mockCache });
+    expect(first.tileFound).toBe(true);
+    expect(first.candidates).toHaveLength(1);
+    expect(first.candidates[0]?.heightMeters).toBeGreaterThanOrEqual(16);
+    expect(first.effectiveRadiusMeters).toBeGreaterThan(900);
+    expect(rangeRequests).toHaveLength(2);
+
+    // Second lookup reuses edge-cached COG header: only 1 coalesced tile Range request
+    rangeRequests.length = 0;
+    const second = await fetchChmTrees(center, 1200, stubFetch, { edgeCache: mockCache });
+    expect(second.tileFound).toBe(true);
+    expect(second.candidates).toHaveLength(1);
+    expect(rangeRequests).toHaveLength(1);
+  });
+
+  it('adaptively thins dense 1024x1024 forest uniformly across the full search radius', () => {
+    const center = { lat: 59.9139, lon: 10.7522 };
+    const centerMerc = wgs84ToMercator(center);
+    const width = 1024;
+    const height = 1024;
+    const scale = 1.2; // ~0.6 m ground at 60°N -> ~614 m x 614 m dense forest
+    const originX = centerMerc.x - (width / 2) * scale;
+    const originY = centerMerc.y + (height / 2) * scale;
+    const raster = new Uint8Array(width * height).fill(14);
+
+    const trees = extractCanopyTreesFromRaster(
+      raster,
+      width,
+      height,
+      originX,
+      originY,
+      scale,
+      scale,
+      center,
+      290
+    );
+
+    const maxDistance = Math.max(...trees.map((t) => haversineDistanceMeters(center, t.coords)));
+    expect(trees.length).toBeGreaterThan(100);
+    expect(trees.length).toBeLessThanOrEqual(500);
+    expect(maxDistance).toBeGreaterThan(240);
+  });
 });

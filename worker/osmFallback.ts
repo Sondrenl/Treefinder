@@ -48,7 +48,7 @@ export async function fetchOsmFallbackTrees(
   const east = Math.min(180, center.lon + lonDelta).toFixed(5);
 
   const bbox = `${south},${west},${north},${east}`;
-  const query = `[out:json][timeout:6];(node["natural"="tree"](${bbox});way["natural"="wood"](${bbox});way["landuse"="forest"](${bbox}););out center ${String(MAX_CANDIDATES)};`;
+  const query = `[out:json][timeout:6];(node["natural"="tree"](${bbox});way["natural"="wood"](${bbox});way["landuse"="forest"](${bbox}););out center qt 250;`;
 
   const response = await fetchImpl(OVERPASS_URL, {
     method: 'POST',
