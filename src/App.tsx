@@ -346,10 +346,7 @@ export const App: React.FC = () => {
                 title="New search"
                 className="w-12 h-12 rounded-full bg-md-surface-container-high hover:bg-md-surface-container-highest text-md-on-surface flex items-center justify-center shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
               >
-                <RefreshCw
-                  className={`w-5 h-5 ${sensors.phase === 'locating' || isLoadingTrees ? 'animate-spin motion-reduce:animate-none' : ''}`}
-                  aria-hidden="true"
-                />
+                <RefreshCw className="w-5 h-5" aria-hidden="true" />
               </button>
 
               <button
@@ -366,23 +363,28 @@ export const App: React.FC = () => {
             {(sensors.position ||
               sensors.isPaused ||
               (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex flex-col items-center gap-2.5">
                 {sensors.position && (
-                  <span className="px-3 py-1.5 rounded-full bg-md-surface-container border border-md-outline-variant/20 text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
+                  <p className="text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
                     GPS ±{String(sensors.position.accuracyMeters)} m
-                  </span>
+                  </p>
                 )}
 
-                {sensors.isPaused && (
-                  <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                    Paused
-                  </span>
-                )}
+                {(sensors.isPaused ||
+                  (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {sensors.isPaused && (
+                      <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                        Paused
+                      </span>
+                    )}
 
-                {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
-                  <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                    Compass not available
-                  </span>
+                    {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
+                      <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                        Compass not available
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             )}
