@@ -50,7 +50,7 @@ export const App: React.FC = () => {
   const [treeData, setTreeData] = useState<TreeFetchResult | null>(null);
   const [searchRadius, setSearchRadius] = useState(DEFAULT_SEARCH_RADIUS_METERS);
   const [isLoadingTrees, setIsLoadingTrees] = useState(false);
-  const [dataError, setDataError] = useState<string | null>(null);
+  const [hasDataError, setHasDataError] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
   // Guards against infinite retry loops on upstream errors and prevents aborted
@@ -97,7 +97,7 @@ export const App: React.FC = () => {
       clearMinSearchTimer();
       const gen = ++lookupGenRef.current;
       setIsLoadingTrees(true);
-      setDataError(null);
+      setHasDataError(false);
 
       try {
         const result = await client.lookup(coords, {
@@ -125,10 +125,10 @@ export const App: React.FC = () => {
           minSearchUntilRef.current = 0;
           setTreeData(result);
         }
-      } catch (err) {
+      } catch {
         if (gen === lookupGenRef.current) {
           minSearchUntilRef.current = 0;
-          setDataError(err instanceof Error ? err.message : 'Unable to reach tree data service.');
+          setHasDataError(true);
         }
       } finally {
         if (gen === lookupGenRef.current) {
@@ -205,7 +205,7 @@ export const App: React.FC = () => {
     minSearchUntilRef.current =
       forceRefresh && !prefersReducedMotion ? performance.now() + MIN_MANUAL_RESEARCH_MS : 0;
     clientRef.current?.abort();
-    setDataError(null);
+    setHasDataError(false);
     setTreeData(null);
     setIsLoadingTrees(false);
     setSearchRadius(DEFAULT_SEARCH_RADIUS_METERS);
@@ -230,7 +230,7 @@ export const App: React.FC = () => {
     minSearchUntilRef.current = 0;
     clientRef.current?.abort();
     setTreeData(null);
-    setDataError(null);
+    setHasDataError(false);
     setIsLoadingTrees(false);
     setAnnouncement('');
     sensors.deactivate();
@@ -249,7 +249,7 @@ export const App: React.FC = () => {
   const noTreesFound =
     sensors.phase === 'active' &&
     !isLoadingTrees &&
-    !dataError &&
+    !hasDataError &&
     treeData !== null &&
     treeData.candidates.length === 0;
 
@@ -283,7 +283,7 @@ export const App: React.FC = () => {
       <CompassDial
         phase={sensors.phase}
         isLoadingTrees={isLoadingTrees}
-        hasDataError={Boolean(dataError)}
+        hasDataError={hasDataError}
         noTreesFound={noTreesFound}
         compassMode={sensors.compassMode}
         headingDegrees={sensors.headingDegrees}
@@ -298,9 +298,9 @@ export const App: React.FC = () => {
           <div className="w-full flex flex-col items-center gap-3.5">
             {/* Empty radius state */}
             {noTreesFound && (
-              <div className="w-full rounded-3xl border-2 border-dashed border-md-outline-variant/50 bg-md-surface-container/60 p-5 text-center flex flex-col items-center gap-3">
-                <p className="text-xs text-md-on-surface-variant leading-relaxed">
-                  No trees detected within {String(displayedRadius)} m of this grid cell.
+              <div className="w-full py-1 text-center flex flex-col items-center gap-3">
+                <p className="text-sm text-md-on-surface-variant">
+                  No trees found within {String(displayedRadius)} m.
                 </p>
                 {searchRadius < EXPANDED_SEARCH_RADIUS_METERS ? (
                   <button
@@ -323,10 +323,12 @@ export const App: React.FC = () => {
             )}
 
             {/* Transient network/API error */}
-            {dataError && (
-              <div className="w-full rounded-3xl border border-md-error/25 bg-md-error/5 p-5 text-center flex flex-col items-center gap-3">
+            {hasDataError && (
+              <div className="w-full py-1 text-center flex flex-col items-center gap-3">
                 <p className="text-sm font-semibold text-md-on-surface">Lookup unavailable</p>
-                <p className="text-xs text-md-on-surface-variant leading-relaxed">{dataError}</p>
+                <p className="text-xs text-md-on-surface-variant leading-relaxed">
+                  Please try again in a moment.
+                </p>
                 <button
                   type="button"
                   onClick={handleNewSearch}
@@ -391,9 +393,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Actionable GPS error card */}
+        {/* Actionable GPS error message */}
         {sensors.phase === 'error' && errorCopy && (
-          <div className="w-full rounded-3xl border border-md-error/25 bg-md-error/5 p-6 text-center flex flex-col items-center gap-3">
+          <div className="w-full py-1 text-center flex flex-col items-center gap-3">
             <h2 className="text-base font-bold text-md-on-surface">{errorCopy.title}</h2>
             <p className="text-xs text-md-on-surface-variant leading-relaxed">{errorCopy.detail}</p>
             <button
