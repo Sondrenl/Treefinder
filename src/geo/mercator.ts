@@ -1,5 +1,5 @@
 import { assertValidCoords } from './geodesic.ts';
-import type { Coords, MercatorPoint, PrivacyGridCell } from './types.ts';
+import type { Coords, MercatorPoint, PrivacyGridCell, QuadKeyTileRef } from './types.ts';
 
 const EARTH_RADIUS_MERCATOR = 6_378_137;
 const HALF_WORLD_MERCATOR = Math.PI * EARTH_RADIUS_MERCATOR;
@@ -41,6 +41,18 @@ export function mercatorMetersToGroundMeters(mercatorMeters: number, lat: number
   return mercatorMeters * mercatorCosLat(lat);
 }
 
+function tileXYToQuadKey(tileX: number, tileY: number, zoom: number): string {
+  let quadKey = '';
+  for (let i = zoom; i > 0; i -= 1) {
+    let digit = 0;
+    const mask = 1 << (i - 1);
+    if ((tileX & mask) !== 0) digit += 1;
+    if ((tileY & mask) !== 0) digit += 2;
+    quadKey += String(digit);
+  }
+  return quadKey;
+}
+
 export function coordsToQuadKey(coords: Coords, zoom: number): string {
   assertValidCoords(coords);
   if (!Number.isInteger(zoom) || zoom < 1 || zoom > 23) {
@@ -61,15 +73,92 @@ export function coordsToQuadKey(coords: Coords, zoom: number): string {
     Math.min(n - 1, Math.floor(((HALF_WORLD_MERCATOR - point.y) / worldSize) * n))
   );
 
-  let quadKey = '';
-  for (let i = zoom; i > 0; i -= 1) {
-    let digit = 0;
-    const mask = 1 << (i - 1);
-    if ((tileX & mask) !== 0) digit += 1;
-    if ((tileY & mask) !== 0) digit += 2;
-    quadKey += String(digit);
+  return tileXYToQuadKey(tileX, tileY, zoom);
+}
+
+/**
+ * Returns all Web Mercator quadkeys overlapping a ground-meter search circle
+ * around `center` at the given zoom level (default 10 for CHMv2). Wraps tileX
+ * across the antimeridian with `mercatorXOffset` shifted to match `center`'s
+ * continuous Mercator space, clamps tileY at Web Mercator limits, and orders
+ * the center-containing primary quadkey first.
+ */
+export function coordsToQuadKeysInRadius(
+  center: Coords,
+  radiusMeters: number,
+  zoom = 10
+): QuadKeyTileRef[] {
+  assertValidCoords(center);
+  if (!Number.isInteger(zoom) || zoom < 1 || zoom > 23) {
+    throw new RangeError(`Invalid quadkey zoom level: ${String(zoom)}`);
   }
-  return quadKey;
+  if (!Number.isFinite(radiusMeters) || radiusMeters < 0) {
+    throw new RangeError(`Invalid quadkey search radius: ${String(radiusMeters)}`);
+  }
+  if (radiusMeters === 0) {
+    return [{ quadKey: coordsToQuadKey(center, zoom), mercatorXOffset: 0 }];
+  }
+
+  const clampedLat = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, center.lat));
+  const point = wgs84ToMercator({ lat: clampedLat, lon: center.lon });
+  const mercRadius = groundMetersToMercatorMeters(radiusMeters, clampedLat);
+  const worldSize = 2 * HALF_WORLD_MERCATOR;
+  const n = 2 ** zoom;
+  const tileSize = worldSize / n;
+
+  const centerRawTileX = Math.floor((point.x + HALF_WORLD_MERCATOR) / tileSize);
+  const centerTileY = Math.max(
+    0,
+    Math.min(n - 1, Math.floor((HALF_WORLD_MERCATOR - point.y) / tileSize))
+  );
+  const primaryWrap = Math.floor(centerRawTileX / n);
+  const primaryWrappedX = Math.max(0, Math.min(n - 1, centerRawTileX - primaryWrap * n));
+  const primaryQuadKey = tileXYToQuadKey(primaryWrappedX, centerTileY, zoom);
+
+  const minRawTileX = Math.floor((point.x - mercRadius + HALF_WORLD_MERCATOR) / tileSize);
+  const maxRawTileX = Math.floor((point.x + mercRadius + HALF_WORLD_MERCATOR) / tileSize);
+  const minTileY = Math.max(
+    0,
+    Math.min(n - 1, Math.floor((HALF_WORLD_MERCATOR - (point.y + mercRadius)) / tileSize))
+  );
+  const maxTileY = Math.max(
+    0,
+    Math.min(n - 1, Math.floor((HALF_WORLD_MERCATOR - (point.y - mercRadius)) / tileSize))
+  );
+
+  const byQuadKey = new Map<string, { ref: QuadKeyTileRef; distSq: number; isPrimary: boolean }>();
+
+  for (let ty = minTileY; ty <= maxTileY; ty += 1) {
+    const tileCenterY = HALF_WORLD_MERCATOR - (ty + 0.5) * tileSize;
+    const dy = tileCenterY - point.y;
+    for (let rawTx = minRawTileX; rawTx <= maxRawTileX; rawTx += 1) {
+      const wrapCount = Math.floor(rawTx / n);
+      const wrappedTx = rawTx - wrapCount * n;
+      const mercatorXOffset = wrapCount * worldSize;
+      const quadKey = tileXYToQuadKey(wrappedTx, ty, zoom);
+
+      const tileCenterX = -HALF_WORLD_MERCATOR + (rawTx + 0.5) * tileSize;
+      const dx = tileCenterX - point.x;
+      const distSq = dx * dx + dy * dy;
+      const isPrimary = quadKey === primaryQuadKey && wrapCount === primaryWrap;
+
+      const existing = byQuadKey.get(quadKey);
+      if (!existing || (isPrimary && !existing.isPrimary) || (!existing.isPrimary && distSq < existing.distSq)) {
+        byQuadKey.set(quadKey, {
+          ref: { quadKey, mercatorXOffset },
+          distSq,
+          isPrimary,
+        });
+      }
+    }
+  }
+
+  return Array.from(byQuadKey.values())
+    .sort((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+      return a.distSq - b.distSq;
+    })
+    .map((entry) => entry.ref);
 }
 
 /**

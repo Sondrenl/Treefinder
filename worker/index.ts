@@ -1,15 +1,20 @@
 import { snapToPrivacyGrid } from '../src/geo/mercator.ts';
 import type { TreeLookupResponse, TreeSource } from '../src/geo/types.ts';
 import { fetchChmTrees } from './cogReader.ts';
-import { fetchOsmFallbackTrees } from './osmFallback.ts';
+import { fetchOsmFallbackTrees, OverpassCooldownError } from './osmFallback.ts';
 
 export interface AssetsBinding {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
 }
 
+interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface WorkerEnv {
   ASSETS: AssetsBinding;
   CF_WEB_ANALYTICS_TOKEN?: string;
+  TREES_RATE_LIMITER?: RateLimitBinding;
 }
 
 interface WorkerExecutionContext {
@@ -17,8 +22,7 @@ interface WorkerExecutionContext {
 }
 
 const DEFAULT_RADIUS_METERS = 600;
-const MIN_RADIUS_METERS = 100;
-const MAX_RADIUS_METERS = 1500;
+const EXPANDED_RADIUS_METERS = 1200;
 const MAX_CACHE_SECONDS_FOUND = 86400;
 const MAX_CACHE_SECONDS_EMPTY = 300;
 const CF_ANALYTICS_TOKEN_RE = /^[a-f0-9]{32}$/i;
@@ -33,6 +37,17 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Permissions-Policy':
     'camera=(), microphone=(), payment=(), usb=(), geolocation=(self), gyroscope=(self), magnetometer=(self), accelerometer=(self)',
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+};
+
+const API_SECURITY_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Cache-Control': 'no-store',
 };
 
 const NOT_FOUND_HEADERS: Record<string, string> = {
@@ -54,6 +69,11 @@ function isAssetPath(pathname: string): boolean {
   return decoded === '/assets' || decoded.startsWith('/assets/');
 }
 
+function isApiPath(pathname: string): boolean {
+  const decoded = decodePathname(pathname);
+  return decoded === '/api' || decoded.startsWith('/api/');
+}
+
 const STATIC_FILE_EXTENSION_RE =
   /\.(?:ico|png|svg|webp|jpg|jpeg|gif|json|webmanifest|js|mjs|css|map|woff2?|txt|xml)$/i;
 
@@ -71,14 +91,13 @@ function createNotFoundResponse(method: string): Response {
 function jsonResponse(
   body: unknown,
   status: number,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  method = 'GET'
 ): Response {
-  return new Response(JSON.stringify(body), {
+  return new Response(method === 'HEAD' ? null : JSON.stringify(body), {
     status,
     headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
+      ...API_SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
@@ -168,18 +187,23 @@ function getEdgeCache(): Cache | null {
   return (caches as CacheStorage & { default: Cache }).default;
 }
 
-function roundRadiusBucket(rawRadius: number): number {
-  const clamped = Math.max(MIN_RADIUS_METERS, Math.min(MAX_RADIUS_METERS, rawRadius));
-  return Math.ceil(clamped / 100) * 100;
+function snapRadiusTier(rawRadius: number): number {
+  return rawRadius <= DEFAULT_RADIUS_METERS ? DEFAULT_RADIUS_METERS : EXPANDED_RADIUS_METERS;
 }
 
 async function handleTreesApi(
   request: Request,
   url: URL,
+  env: WorkerEnv,
   ctx?: WorkerExecutionContext
 ): Promise<Response> {
   if (request.method !== 'GET') {
-    return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET' });
+    return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET' }, request.method);
+  }
+
+  const fetchSite = request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
+  if (fetchSite === 'cross-site') {
+    return jsonResponse({ error: 'Cross-site requests are not allowed.' }, 403);
   }
 
   const lat = parseFiniteParam(url.searchParams.get('lat'));
@@ -195,10 +219,10 @@ async function handleTreesApi(
   let searchRadiusMeters = DEFAULT_RADIUS_METERS;
   if (rawRadius !== null && rawRadius.trim() !== '') {
     const parsedRadius = parseFiniteParam(rawRadius);
-    if (parsedRadius === null) {
+    if (parsedRadius === null || parsedRadius <= 0) {
       return jsonResponse({ error: 'Invalid search radius parameter.' }, 400);
     }
-    searchRadiusMeters = roundRadiusBucket(parsedRadius);
+    searchRadiusMeters = snapRadiusTier(parsedRadius);
   }
 
   // Immediately quantize coordinates on the edge so raw user GPS never reaches
@@ -217,17 +241,48 @@ async function handleTreesApi(
     }
   }
 
+  // Apply per-IP rate limiting strictly on Edge Cache misses so legitimate
+  // users behind shared NAT hitting cached cells are never blocked.
+  if (env.TREES_RATE_LIMITER) {
+    const clientIp = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+    let allowed = true;
+    try {
+      const limitResult = await env.TREES_RATE_LIMITER.limit({ key: clientIp });
+      allowed = limitResult.success;
+    } catch {
+      // Fail open if rate-limit infrastructure throws unexpectedly
+      allowed = true;
+    }
+    if (!allowed) {
+      return jsonResponse(
+        { error: 'Too many requests. Please try again shortly.' },
+        429,
+        { 'Retry-After': '60' }
+      );
+    }
+  }
+
+  const lookupStartMs = Date.now();
   let chmFailed = false;
   let chmTimedOut = false;
   let chmTileFound = false;
   let chmEffectiveRadius = 0;
+  let chmMs = 0;
+  let chmQuadkeys = 0;
+  let chmQuadkeysFound = 0;
+  let chmHeaderHits = 0;
+  let chmHeaderMisses = 0;
+  let chmUsedOverview = false;
   let osmFailed = false;
   let osmTimedOut = false;
+  let osmMs = 0;
+  let osmCoolingDown = false;
 
   let candidates: TreeLookupResponse['candidates'] = [];
   let source: TreeSource | null = null;
   let effectiveRadiusMeters = searchRadiusMeters;
 
+  const chmStartMs = Date.now();
   try {
     const chmResult = await fetchChmTrees(cell.center, searchRadiusMeters, fetch, {
       edgeCache,
@@ -235,6 +290,11 @@ async function handleTreesApi(
     });
     chmTileFound = chmResult.tileFound;
     chmEffectiveRadius = chmResult.effectiveRadiusMeters;
+    chmQuadkeys = chmResult.stats.quadkeysQueried;
+    chmQuadkeysFound = chmResult.stats.quadkeysFound;
+    chmHeaderHits = chmResult.stats.headerCacheHits;
+    chmHeaderMisses = chmResult.stats.headerCacheMisses;
+    chmUsedOverview = chmResult.stats.usedOverview;
     if (chmResult.candidates.length > 0) {
       candidates = chmResult.candidates;
       source = 'chmv2';
@@ -252,9 +312,12 @@ async function handleTreesApi(
         reason: error instanceof Error ? error.message : 'unknown',
       })
     );
+  } finally {
+    chmMs = Math.max(0, Date.now() - chmStartMs);
   }
 
   if (candidates.length === 0) {
+    const osmStartMs = Date.now();
     try {
       const osmCandidates = await fetchOsmFallbackTrees(cell.center, searchRadiusMeters);
       if (osmCandidates.length > 0) {
@@ -267,15 +330,19 @@ async function handleTreesApi(
     } catch (error) {
       osmFailed = true;
       osmTimedOut = error instanceof Error && error.name === 'TimeoutError';
+      osmCoolingDown = error instanceof OverpassCooldownError;
       console.warn(
         JSON.stringify({
           event: 'osm_fallback_failed',
           cellKey: cell.key,
           radiusMeters: searchRadiusMeters,
           timeout: osmTimedOut,
+          coolingDown: osmCoolingDown,
           reason: error instanceof Error ? error.message : 'unknown',
         })
       );
+    } finally {
+      osmMs = Math.max(0, Date.now() - osmStartMs);
     }
   }
 
@@ -283,9 +350,33 @@ async function handleTreesApi(
   // If CHMv2 covered the cell cleanly and found zero trees, return an honest no_trees response.
   if (candidates.length === 0 && !chmTileFound && (chmFailed || osmFailed)) {
     const timedOut = (chmFailed && chmTimedOut) || (osmFailed && osmTimedOut);
+    const httpStatus = timedOut ? 504 : 502;
+    console.log(
+      JSON.stringify({
+        event: 'trees_lookup',
+        cellKey: cell.key,
+        httpStatus,
+        status: 'error',
+        source: null,
+        r: searchRadiusMeters,
+        effR: 0,
+        clipped: false,
+        count: 0,
+        chmMs,
+        osmMs,
+        totalMs: Math.max(0, Date.now() - lookupStartMs),
+        chmQuadkeys,
+        chmQuadkeysFound,
+        chmTileFound,
+        chmHeaderHits,
+        chmHeaderMisses,
+        chmUsedOverview,
+        osmCoolingDown,
+      })
+    );
     return jsonResponse(
       { error: timedOut ? 'Upstream tree data timed out.' : 'Tree data is temporarily unavailable.' },
-      timedOut ? 504 : 502
+      httpStatus
     );
   }
 
@@ -293,8 +384,9 @@ async function handleTreesApi(
     effectiveRadiusMeters = chmEffectiveRadius;
   }
 
+  const status = candidates.length > 0 ? 'ok' : 'no_trees';
   const payload: TreeLookupResponse = {
-    status: candidates.length > 0 ? 'ok' : 'no_trees',
+    status,
     cellKey: cell.key,
     center: cell.center,
     searchRadiusMeters,
@@ -303,13 +395,41 @@ async function handleTreesApi(
     candidates,
   };
 
+  console.log(
+    JSON.stringify({
+      event: 'trees_lookup',
+      cellKey: cell.key,
+      httpStatus: 200,
+      status,
+      source,
+      r: searchRadiusMeters,
+      effR: effectiveRadiusMeters,
+      clipped: effectiveRadiusMeters < searchRadiusMeters,
+      count: candidates.length,
+      chmMs,
+      osmMs,
+      totalMs: Math.max(0, Date.now() - lookupStartMs),
+      chmQuadkeys,
+      chmQuadkeysFound,
+      chmTileFound,
+      chmHeaderHits,
+      chmHeaderMisses,
+      chmUsedOverview,
+      osmCoolingDown,
+    })
+  );
+
   const maxAge = candidates.length > 0 ? MAX_CACHE_SECONDS_FOUND : MAX_CACHE_SECONDS_EMPTY;
   const response = jsonResponse(payload, 200, {
     'Cache-Control': `public, max-age=${String(maxAge)}, stale-while-revalidate=86400`,
   });
 
   if (edgeCache && ctx) {
-    ctx.waitUntil(edgeCache.put(cacheKey, response.clone()));
+    ctx.waitUntil(
+      edgeCache.put(cacheKey, response.clone()).catch(() => {
+        // Non-fatal edge cache write failure
+      })
+    );
   }
 
   return response;
@@ -321,9 +441,14 @@ async function handleWorkerRequest(
   ctx?: WorkerExecutionContext
 ): Promise<Response> {
   const url = new URL(request.url);
+  const decodedPath = decodePathname(url.pathname);
 
-  if (url.pathname === '/api/trees') {
-    return handleTreesApi(request, url, ctx);
+  if (decodedPath === '/api/trees') {
+    return handleTreesApi(request, url, env, ctx);
+  }
+
+  if (isApiPath(url.pathname)) {
+    return jsonResponse({ error: 'Not found' }, 404, undefined, request.method);
   }
 
   if (isAssetPath(url.pathname)) {
