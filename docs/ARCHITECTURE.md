@@ -56,7 +56,7 @@ flowchart LR
 ### 5. Edge Worker, COG Reader & Security (`worker/`, `wrangler.json`, `public/_headers`)
 - **Why**: Keep upstream reads bounded, fast, and shared across users via edge caching; avoid exposing exact user GPS upstream; protect stale PWA clients from chunk-load crashes.
 - **Ownership**:
-  - Serves `/assets/*` strictly from static assets with HTTP `404` (`no-store`) on misses, and SPA `index.html` for non-asset `GET`/`HEAD` routes.
+  - Serves `/assets/*` and missing static-extension paths (e.g., `/favicon.svg`, `*.png`, `*.json`) strictly from static assets with HTTP `404` (`no-store`) on misses, and SPA `index.html` for extensionless `GET`/`HEAD` routes.
   - Serves `/api/trees` for validated, grid-quantized cells: fetches bounded HTTP `Range` blocks from allowlisted Canopy Height COGs, thresholds/clusters canopy pixels, caches results via Cloudflare Cache API, and falls back gracefully on upstream errors.
   - Enforces CSP, `Permissions-Policy` (`geolocation=(self)`), HSTS, and cache headers via `public/_headers`.
 
