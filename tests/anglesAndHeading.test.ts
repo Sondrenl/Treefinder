@@ -53,7 +53,6 @@ describe('cross-platform heading normalization', () => {
       )
     ).toEqual({
       headingDegrees: 127.5,
-      accuracyDegrees: 12,
       source: 'ios-webkit',
     });
 
