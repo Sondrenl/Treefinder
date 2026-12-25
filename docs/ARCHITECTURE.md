@@ -1,0 +1,69 @@
+# Treefinder — Architecture & Subsystem Boundaries
+
+This document maps **what each subsystem owns and why it exists** so contributors and agents can navigate ownership boundaries without relying on volatile internal symbol names.
+
+## System Topology
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser / PWA (React + TypeScript + Vite)"]
+        UI["Single-Screen UI (Locate Button -> Compass View)"]
+        Sensors["Geolocation & Compass Permission / Sensor Hooks"]
+        Geo["Pure Geodesic & Circular Heading Engine (src/geo/)"]
+        Cache["Local Spatial Cell Cache (Memory / IndexedDB)"]
+        SW["Service Worker (Offline App Shell)"]
+    end
+
+    subgraph Edge["Cloudflare Worker (worker/index.ts)"]
+        Assets["Hashed /assets/* (404 on miss, immutable cache)"]
+        SPA["SPA index.html Fallback & Security Headers"]
+        TreeAPI["Grid-Quantized Tree Lookup & Edge Cache (/api/trees)"]
+    end
+
+    subgraph Data["Open Geospatial Data"]
+        COG["Meta/WRI Canopy Height COGs (HTTP Range Requests)"]
+        Fallback["Optional Fallback (e.g., OSM Overpass)"]
+    end
+
+    UI <--> Sensors
+    UI <--> Geo
+    Sensors --> Geo
+    Geo <--> Cache
+    Cache <--> TreeAPI
+    Browser <--> Edge
+    TreeAPI <--> COG
+    TreeAPI -.->|Tile gap / outage| Fallback
+```
+
+## Subsystem Ownership
+
+### 1. Single-Screen View Shell (`src/App.tsx`, `src/components/`)
+- **Why**: Deliver one focused interaction with zero chrome — tap **"Locate tree"**, immediately transition into a high-contrast compass displaying direction and distance.
+- **Ownership**: Initial CTA state, loading/permission state, live compass (or static North-up degraded view), distance/accuracy readout, and retry/error states.
+
+### 2. Sensors & Permission Lifecycle (`src/sensors/`)
+- **Why**: Geolocation and DeviceOrientation behave differently across iOS Safari, Android Chrome, and desktop browsers, and drain battery if left running in background tabs.
+- **Ownership**: Synchronous iOS compass permission on button tap, `watchPosition` lifecycle, platform heading normalization (`webkitCompassHeading` vs. `deviceorientationabsolute` + `screen.orientation.angle`), degraded-mode detection, and `visibilitychange` pause/resume.
+
+### 3. Pure Geodesic & Heading Engine (`src/geo/`)
+- **Why**: Bearing, distance, Web Mercator scaling, and compass wrap-around math are correctness-critical and must behave identically across latitudes and devices.
+- **Ownership**: Coordinate validation, Haversine distance, forward azimuth, Mercator-to-WGS84 conversion with `cos(lat)` scaling, nearest-candidate selection, circular low-pass smoothing, and shortest-arc arrow rotation.
+
+### 4. Local Spatial Cache & Fetch Orchestrator (`src/data/`)
+- **Why**: Keep compass/walking updates instant and offline-resilient without hitting the network on every GPS update.
+- **Ownership**: Snapping coordinates to a coarse privacy-preserving grid cell, requesting `/api/trees`, caching returned candidate trees in memory/IndexedDB, aborting stale in-flight fetches, and triggering refreshes only when nearing the cached cell boundary.
+
+### 5. Edge Worker, COG Reader & Security (`worker/`, `wrangler.json`, `public/_headers`)
+- **Why**: Keep upstream reads bounded, fast, and shared across users via edge caching; avoid exposing exact user GPS upstream; protect stale PWA clients from chunk-load crashes.
+- **Ownership**:
+  - Serves `/assets/*` strictly from static assets with HTTP `404` (`no-store`) on misses, and SPA `index.html` for non-asset `GET`/`HEAD` routes.
+  - Serves `/api/trees` for validated, grid-quantized cells: fetches bounded HTTP `Range` blocks from allowlisted Canopy Height COGs, thresholds/clusters canopy pixels, caches results via Cloudflare Cache API, and falls back gracefully on upstream errors.
+  - Enforces CSP, `Permissions-Policy` (`geolocation=(self)`), HSTS, and cache headers via `public/_headers`.
+
+## Deployment Topology
+
+| Trigger | Target | Workflow |
+| :--- | :--- | :--- |
+| Pull Request | None (verify only) | `.github/workflows/ci.yml` |
+| Push to non-`main` branch | Dev Worker (`treefinder-dev.namlos.studio`) | `.github/workflows/deploy-dev.yml` |
+| Push to `main` | **Production** (`treefinder.namlos.studio`) | `.github/workflows/deploy-prod.yml` |
