@@ -38,7 +38,7 @@ const FOREST_LEAF = 'var(--color-logo-leaf)';
 const BARK_DARK = 'var(--color-md-tertiary)';
 const BARK_LIGHT = '#B08D6A';
 
-const RADAR_RING_DELAYS = ['0s', '0.28s', '0.56s'] as const;
+const RADAR_RING_DELAYS = ['0s'] as const;
 const STATIC_RADAR_RINGS = [
   { size: '17%', opacity: 0.55 },
   { size: '33%', opacity: 0.34 },
@@ -416,7 +416,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
             RADAR_RING_DELAYS.map((delay) => (
               <div
                 key={delay}
-                className="radar-ring absolute w-[51.1%] h-[51.1%] rounded-full border-[2px] border-md-primary"
+                className="radar-ring absolute w-[51.1%] h-[51.1%] rounded-full border-[1.5px] border-md-primary"
                 style={{ animationDelay: delay }}
               />
             ))}
