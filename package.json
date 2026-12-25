@@ -1,0 +1,43 @@
+{
+  "name": "treefinder",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "dev:worker": "wrangler dev --env dev",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck:app": "tsc -b",
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "npm run typecheck:app && npm run typecheck:tests",
+    "lint": "biome lint --diagnostic-level=error .",
+    "lint:all": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "deadcode": "knip",
+    "check": "npm run typecheck && npm run lint && npm run deadcode && npm test && npm run build"
+  },
+  "dependencies": {
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "knip": "^6.58.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
