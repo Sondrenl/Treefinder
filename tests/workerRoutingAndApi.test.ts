@@ -84,6 +84,70 @@ describe('Cloudflare Worker asset routing and security headers', () => {
     expect(res.headers.get('Content-Security-Policy')).toContain("default-src 'self'");
   });
 
+  it('returns 404 no-store for missing static files and serves versioned manifest when present', async () => {
+    const { env } = createMockAssets((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === '/manifest.json') {
+        return new Response('{"name":"Treefinder"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const missingSvg = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/favicon.svg'),
+      env
+    );
+    expect(missingSvg.status).toBe(404);
+    expect(missingSvg.headers.get('Cache-Control')).toBe('no-store');
+    expect(missingSvg.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const encodedSvg = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/favicon.%73vg'),
+      env
+    );
+    expect(encodedSvg.status).toBe(404);
+    expect(encodedSvg.headers.get('Cache-Control')).toBe('no-store');
+    expect(encodedSvg.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const headMissingIcon = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/apple-touch-icon-precomposed.png', {
+        method: 'HEAD',
+      }),
+      env
+    );
+    expect(headMissingIcon.status).toBe(404);
+    expect(headMissingIcon.headers.get('Cache-Control')).toBe('no-store');
+    expect(headMissingIcon.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(await headMissingIcon.text()).toBe('');
+
+    const manifestRes = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/manifest.json?v=2'),
+      env
+    );
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get('Content-Type')).toBe('application/json');
+    expect(manifestRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const { env: swEnv } = createMockAssets(
+      () =>
+        new Response('// sw', {
+          status: 200,
+          headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+        })
+    );
+    for (const swPath of ['/sw.js', '/%73w.js']) {
+      const swRes = await worker.fetch(
+        new Request(`https://treefinder-dev.namlos.studio${swPath}`),
+        swEnv
+      );
+      expect(swRes.status).toBe(200);
+      expect(swRes.headers.get('Cache-Control')).toBe('no-cache, no-store, must-revalidate');
+    }
+  });
+
   it('matches public/_headers policy requirements', () => {
     const headersFile = readFileSync(resolve(process.cwd(), 'public/_headers'), 'utf-8');
     expect(headersFile).toContain('Content-Security-Policy:');

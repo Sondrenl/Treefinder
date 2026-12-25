@@ -38,14 +38,24 @@ const NOT_FOUND_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-function isAssetPath(pathname: string): boolean {
-  let decoded = pathname;
+function decodePathname(pathname: string): string {
   try {
-    decoded = decodeURIComponent(pathname);
+    return decodeURIComponent(pathname);
   } catch {
-    // Keep raw pathname when percent-encoding is malformed
+    return pathname;
   }
+}
+
+function isAssetPath(pathname: string): boolean {
+  const decoded = decodePathname(pathname);
   return decoded === '/assets' || decoded.startsWith('/assets/');
+}
+
+const STATIC_FILE_EXTENSION_RE =
+  /\.(?:ico|png|svg|webp|jpg|jpeg|gif|json|webmanifest|js|mjs|css|map|woff2?|txt|xml)$/i;
+
+function hasStaticFileExtension(pathname: string): boolean {
+  return STATIC_FILE_EXTENSION_RE.test(decodePathname(pathname));
 }
 
 function createNotFoundResponse(method: string): Response {
@@ -78,7 +88,7 @@ function withSecurityHeaders(response: Response, pathname: string): Response {
       headers.set(key, value);
     }
   }
-  if (pathname === '/sw.js') {
+  if (decodePathname(pathname) === '/sw.js') {
     headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
   }
   return new Response(response.body, {
@@ -284,6 +294,9 @@ async function handleWorkerRequest(
     const staticAttempt = await env.ASSETS.fetch(request);
     if (staticAttempt.status !== 404) {
       return withSecurityHeaders(staticAttempt, url.pathname);
+    }
+    if (hasStaticFileExtension(url.pathname)) {
+      return createNotFoundResponse(request.method);
     }
   }
 
