@@ -121,6 +121,10 @@ export async function fetchOsmFallbackTrees(
   if (typeof payload?.remark === 'string' && OVERPASS_REMARK_ERROR_RE.test(payload.remark)) {
     const err = new Error(`OSM Overpass remark error: ${payload.remark}`);
     if (OVERPASS_REMARK_TIMEOUT_RE.test(payload.remark)) {
+      overpassCooldownUntilMs = Math.max(
+        overpassCooldownUntilMs,
+        Date.now() + DEFAULT_COOLDOWN_5XX_MS
+      );
       err.name = 'TimeoutError';
     }
     throw err;

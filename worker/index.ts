@@ -425,7 +425,11 @@ async function handleTreesApi(
   });
 
   if (edgeCache && ctx) {
-    ctx.waitUntil(edgeCache.put(cacheKey, response.clone()));
+    ctx.waitUntil(
+      edgeCache.put(cacheKey, response.clone()).catch(() => {
+        // Non-fatal edge cache write failure
+      })
+    );
   }
 
   return response;

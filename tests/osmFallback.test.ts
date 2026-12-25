@@ -60,20 +60,37 @@ describe('OSM Overpass fallback query, remark errors, cooldown, and uniform thin
     expect(result.some((c) => c.id === 'osm:node:2')).toBe(true);
   });
 
-  it('throws TimeoutError on HTTP 200 remark timeout and Error on runtime/OOM remarks', async () => {
-    const timeoutFetch: typeof fetch = async () =>
-      new Response(
+  it('throws TimeoutError on HTTP 200 remark timeout, triggers cooldown, and throws Error on runtime/OOM remarks', async () => {
+    vi.useFakeTimers();
+    const baseTime = new Date('2026-12-25T13:30:00Z');
+    vi.setSystemTime(baseTime);
+
+    let timeoutCalls = 0;
+    const timeoutFetch: typeof fetch = async () => {
+      timeoutCalls += 1;
+      return new Response(
         JSON.stringify({
           elements: [],
           remark: 'runtime error: Query timed out in "query" at line 1 after 6 seconds.',
         }),
         { status: 200 }
       );
+    };
 
     await expect(
       fetchOsmFallbackTrees({ lat: 59.91, lon: 10.75 }, 600, timeoutFetch)
     ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(timeoutCalls).toBe(1);
 
+    // Immediate retry hits isolate cooldown without issuing another Overpass request
+    vi.setSystemTime(new Date(baseTime.getTime() + 10_000));
+    await expect(
+      fetchOsmFallbackTrees({ lat: 59.91, lon: 10.75 }, 600, timeoutFetch)
+    ).rejects.toBeInstanceOf(OverpassCooldownError);
+    expect(timeoutCalls).toBe(1);
+
+    // Advance past 30s cooldown before verifying non-timeout OOM remark
+    vi.setSystemTime(new Date(baseTime.getTime() + 31_000));
     const oomFetch: typeof fetch = async () =>
       new Response(
         JSON.stringify({

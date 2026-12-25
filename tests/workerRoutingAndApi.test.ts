@@ -620,29 +620,37 @@ describe('Worker /api/trees validation, privacy quantization, and fallback', () 
   });
 
   it('returns 504 no-store when Overpass responds HTTP 200 with a timeout remark instead of caching no_trees', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        if (String(input).includes('dataforgood-fb-data.s3.amazonaws.com')) {
-          return new Response('Missing', { status: 404 });
-        }
-        return new Response(
-          JSON.stringify({
-            elements: [],
-            remark: 'runtime error: Query timed out in "query" at line 1 after 6 seconds.',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      })
-    );
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-25T16:00:00Z'));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input).includes('dataforgood-fb-data.s3.amazonaws.com')) {
+            return new Response('Missing', { status: 404 });
+          }
+          return new Response(
+            JSON.stringify({
+              elements: [],
+              remark: 'runtime error: Query timed out in "query" at line 1 after 6 seconds.',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        })
+      );
 
-    const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
-    const res = await worker.fetch(
-      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
-      env
-    );
-    expect(res.status).toBe(504);
-    expect(res.headers.get('Cache-Control')).toBe('no-store');
+      const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
+      const res = await worker.fetch(
+        new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
+        env
+      );
+      expect(res.status).toBe(504);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      // Advance past remark-timeout cooldown so subsequent tests start cleanly
+      vi.setSystemTime(new Date('2026-12-25T16:05:00Z'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns empty body on HEAD /api/trees 405 and 502 no-store on non-timeout Overpass remark errors', async () => {
