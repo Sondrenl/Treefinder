@@ -618,4 +618,30 @@ describe('Worker /api/trees validation, privacy quantization, and fallback', () 
     expect(uncachedMissRes.status).toBe(429);
     expect(uncachedMissRes.headers.get('Retry-After')).toBe('60');
   });
+
+  it('returns 504 no-store when Overpass responds HTTP 200 with a timeout remark instead of caching no_trees', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('dataforgood-fb-data.s3.amazonaws.com')) {
+          return new Response('Missing', { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            elements: [],
+            remark: 'runtime error: Query timed out in "query" at line 1 after 6 seconds.',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
+    const res = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
+      env
+    );
+    expect(res.status).toBe(504);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+  });
 });
