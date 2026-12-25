@@ -11,12 +11,12 @@ These invariants describe **what must remain true and why** across Treefinder's 
 
 ## Sensors, Permissions & Single-Screen Flow (`src/sensors/`, `src/App.tsx`)
 
-- **Tap-Gated Permission Synergy**: The initial **"Locate tree"** button click is the single user-gesture entry point. Any iOS `DeviceOrientationEvent.requestPermission()` call must happen synchronously inside that click handler before awaiting unrelated async work, or Safari will reject it.
+- **Tap-Gated Permission Synergy**: Tapping the compass logo (or retry control) is the single user-gesture entry point. Any iOS `DeviceOrientationEvent.requestPermission()` call must happen synchronously inside that click handler before awaiting unrelated async work, or Safari will reject it.
 - **Cross-Platform Heading Integrity**:
   - iOS Safari: use clockwise `webkitCompassHeading` (checking `webkitCompassAccuracy` when present).
   - Android / Chromium: use `deviceorientationabsolute` with `(360 - alpha + screenOrientationAngle) % 360`.
   - Relative-only `deviceorientation` (`absolute !== true` without `webkitCompassHeading`) must **never** drive a North-referenced compass arrow.
-- **Honest Degraded Compass & GPS Recovery**: If compass orientation is unavailable, unsupported (desktop), or denied, never display a frozen arrow pretending to rotate live — switch cleanly to a North-up static bearing dial + cardinal text (e.g., `"48 m NE"`) and label live compass as unavailable. If GPS is denied, unavailable, or times out, surface an actionable error and allow retrying without reloading the page.
+- **Honest Degraded Compass & GPS Recovery**: If compass orientation is unavailable, unsupported (desktop), or denied, never display a frozen arrow pretending to rotate live — switch cleanly to a North-up static bearing dial and label live compass as unavailable (`"No compass sensor"`). If GPS is denied, unavailable, or times out, surface an actionable error and allow retrying without reloading the page.
 - **Battery & Listener Hygiene**: Pause or tear down `watchPosition` and orientation listeners when `document.visibilityState === 'hidden'` or on unmount/reset. Never accumulate duplicate listeners across retries.
 
 ## Canopy / Tree Detection & Spatial Caching (`src/data/`, `worker/`)
@@ -36,8 +36,8 @@ These invariants describe **what must remain true and why** across Treefinder's 
 
 ## Frontend UX & Accessibility (`src/`)
 
-- **Single-Screen Simplicity & Instant Startup**: Keep the initial screen minimal (big **"Locate tree"** CTA -> compass view) with zero heavy map-SDK bundles on the critical path.
-- **Outdoor Legibility & Reduced Motion**: Maintain high contrast for bright-sunlight readability, respect `prefers-reduced-motion` on compass rotation animations, and throttle `aria-live` updates so live degree ticks do not flood screen readers.
+- **Single-Screen Simplicity & Instant Startup**: Keep the initial screen minimal (interactive compass logo -> radar search -> live directional arrow) with zero heavy map-SDK bundles on the critical path.
+- **Outdoor Legibility & Reduced Motion**: Maintain high contrast for bright-sunlight readability, respect `prefers-reduced-motion` on compass and radar animations, and throttle `aria-live` updates so live degree ticks do not flood screen readers.
 
 ## Testing (`tests/`)
 

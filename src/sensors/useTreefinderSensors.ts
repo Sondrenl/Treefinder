@@ -11,7 +11,6 @@ import {
 export type SensorPhase = 'idle' | 'locating' | 'active' | 'error';
 export type GpsErrorCode = 'unsupported' | 'denied' | 'unavailable' | 'timeout';
 export type CompassMode = 'pending' | 'live' | 'static-north';
-export type CompassUnavailableReason = 'ios-denied' | 'unsupported' | 'no-absolute-signal';
 type OrientationPermissionState = 'unknown' | 'pending' | 'granted' | 'denied';
 
 export interface PositionFix {
@@ -29,11 +28,11 @@ interface DeviceOrientationConstructorWithPermission {
   requestPermission?: () => Promise<'granted' | 'denied'>;
 }
 
-const COMPASS_SIGNAL_TIMEOUT_MS = 2_500;
+const COMPASS_SIGNAL_TIMEOUT_MS = 3_500;
 const GEOLOCATION_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
   timeout: 15_000,
-  maximumAge: 5_000,
+  maximumAge: 0,
 };
 
 function mapGeoErrorCode(code: number): GpsErrorCode {
@@ -47,13 +46,13 @@ export function useTreefinderSensors() {
   const [position, setPosition] = useState<PositionFix | null>(null);
   const [gpsError, setGpsError] = useState<GpsErrorCode | null>(null);
   const [compassMode, setCompassMode] = useState<CompassMode>('pending');
-  const [compassReason, setCompassReason] = useState<CompassUnavailableReason | null>(null);
   const [headingDegrees, setHeadingDegrees] = useState<number | null>(null);
   const [headingAccuracyDegrees, setHeadingAccuracyDegrees] = useState<number | null>(null);
   const [isPaused, setIsPaused] = useState(false);
 
   const activeRef = useRef(false);
   const activationSeqRef = useRef(0);
+  const geoWatchSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
   const smoothedHeadingRef = useRef<number | null>(null);
   const compassTimeoutRef = useRef<number | null>(null);
@@ -97,7 +96,6 @@ export function useTreefinderSensors() {
       setHeadingDegrees(smoothed);
       setHeadingAccuracyDegrees(sample.accuracyDegrees);
       setCompassMode('live');
-      setCompassReason(null);
     },
     [clearCompassTimer]
   );
@@ -112,6 +110,7 @@ export function useTreefinderSensors() {
   }, [clearCompassTimer, handleOrientation]);
 
   const stopGeolocation = useCallback(() => {
+    geoWatchSeqRef.current += 1;
     if (
       watchIdRef.current !== null &&
       typeof navigator !== 'undefined' &&
@@ -132,7 +131,6 @@ export function useTreefinderSensors() {
     }
     if (!('DeviceOrientationEvent' in window)) {
       setCompassMode('static-north');
-      setCompassReason('unsupported');
       return;
     }
     if (orientationBoundRef.current) return;
@@ -153,7 +151,6 @@ export function useTreefinderSensors() {
         activeRef.current
       ) {
         setCompassMode('static-north');
-        setCompassReason('no-absolute-signal');
         setHeadingDegrees(null);
         setHeadingAccuracyDegrees(null);
       }
@@ -168,8 +165,17 @@ export function useTreefinderSensors() {
     }
     if (watchIdRef.current !== null) return;
 
+    const seq = activationSeqRef.current;
+    const watchSeq = ++geoWatchSeqRef.current;
     watchIdRef.current = navigator.geolocation.watchPosition(
       (geoPos) => {
+        if (
+          !activeRef.current ||
+          seq !== activationSeqRef.current ||
+          watchSeq !== geoWatchSeqRef.current
+        ) {
+          return;
+        }
         const { latitude, longitude, accuracy } = geoPos.coords;
         const coords: Coords = { lat: latitude, lon: longitude };
         if (!isValidCoords(coords)) return;
@@ -183,6 +189,13 @@ export function useTreefinderSensors() {
         setPhase('active');
       },
       (geoErr) => {
+        if (
+          !activeRef.current ||
+          seq !== activationSeqRef.current ||
+          watchSeq !== geoWatchSeqRef.current
+        ) {
+          return;
+        }
         const mapped = mapGeoErrorCode(geoErr.code);
         setGpsError(mapped);
         setPhase('error');
@@ -195,7 +208,7 @@ export function useTreefinderSensors() {
   }, [detachOrientationListeners, stopGeolocation]);
 
   /**
-   * Must be invoked directly from the "Locate tree" button click handler.
+   * Must be invoked directly from the compass logo or retry button click handler.
    * iOS Safari requires DeviceOrientationEvent.requestPermission() to run
    * synchronously on the user-gesture call stack before any await.
    */
@@ -206,8 +219,8 @@ export function useTreefinderSensors() {
     prefersAbsoluteEventRef.current = false;
     smoothedHeadingRef.current = null;
     setIsPaused(false);
+    setPosition(null);
     setGpsError(null);
-    setCompassReason(null);
     setCompassMode('pending');
     setHeadingDegrees(null);
     setHeadingAccuracyDegrees(null);
@@ -234,7 +247,6 @@ export function useTreefinderSensors() {
                 orientationPermissionStateRef.current = 'denied';
                 detachOrientationListeners();
                 setCompassMode('static-north');
-                setCompassReason('ios-denied');
               }
             },
             () => {
@@ -242,14 +254,12 @@ export function useTreefinderSensors() {
               orientationPermissionStateRef.current = 'denied';
               detachOrientationListeners();
               setCompassMode('static-north');
-              setCompassReason('ios-denied');
             }
           );
         } catch {
           orientationPermissionStateRef.current = 'denied';
           detachOrientationListeners();
           setCompassMode('static-north');
-          setCompassReason('ios-denied');
         }
       } else {
         orientationPermissionStateRef.current = 'granted';
@@ -258,7 +268,6 @@ export function useTreefinderSensors() {
     } else {
       orientationPermissionStateRef.current = 'denied';
       setCompassMode('static-north');
-      setCompassReason('unsupported');
     }
 
     stopGeolocation();
@@ -277,7 +286,6 @@ export function useTreefinderSensors() {
     setPosition(null);
     setGpsError(null);
     setCompassMode('pending');
-    setCompassReason(null);
     setHeadingDegrees(null);
     setHeadingAccuracyDegrees(null);
     setIsPaused(false);
@@ -319,7 +327,6 @@ export function useTreefinderSensors() {
     position,
     gpsError,
     compassMode,
-    compassReason,
     headingDegrees,
     headingAccuracyDegrees,
     isPaused,

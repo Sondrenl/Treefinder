@@ -102,6 +102,7 @@ export class TreeDataClient {
       const response = await this.fetchImpl(`/api/trees?${query.toString()}`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        ...(options.forceRefresh ? { cache: 'no-store' as RequestCache } : {}),
         signal: controller.signal,
       });
 

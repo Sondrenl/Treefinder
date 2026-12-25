@@ -2,8 +2,8 @@
 
 @theme {
   /* Material Design 3 Luminous Cotton Palette — Botanical Forest Green */
-  --color-md-primary: #2D6A4F;
-  --color-md-primary-hover: #23533D;
+  --color-md-primary: #285C45;
+  --color-md-primary-hover: #1E4735;
   --color-md-on-primary: #FFFFFF;
   --color-md-primary-container: #D8F3DC;
   --color-md-on-primary-container: #081C15;
@@ -102,4 +102,49 @@ button,
 a {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
+}
+
+@keyframes treefinder-radar-scale {
+  0% {
+    transform: scale(0.09) translateZ(0);
+    animation-timing-function: cubic-bezier(0.25, 1, 0.5, 1);
+  }
+  85% {
+    transform: scale(1) translateZ(0);
+  }
+  100% {
+    transform: scale(1) translateZ(0);
+  }
+}
+
+@keyframes treefinder-radar-opacity {
+  0% {
+    opacity: 0;
+    animation-timing-function: ease-out;
+  }
+  12% {
+    opacity: 0.79;
+    animation-timing-function: ease-out;
+  }
+  85% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.radar-ring {
+  opacity: 0;
+  will-change: transform, opacity;
+  transform: scale(0.09) translateZ(0);
+  animation:
+    treefinder-radar-scale 2.55s linear infinite both,
+    treefinder-radar-opacity 2.55s linear infinite both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radar-ring {
+    animation: none;
+  }
 }
