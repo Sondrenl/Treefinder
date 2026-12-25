@@ -38,12 +38,12 @@ flowchart LR
 ## Subsystem Ownership
 
 ### 1. Single-Screen View Shell (`src/App.tsx`, `src/components/`)
-- **Why**: Deliver one focused interaction with zero chrome — tap the compass logo, watch the center morph through a radar search into a directional arrow, and read distance and GPS accuracy below.
-- **Ownership**: Initial CTA state, loading/permission state, live compass (or static North-up degraded view), distance/accuracy readout, and retry/error states.
+- **Why**: Deliver one focused interaction with zero chrome — tap the compass logo, watch the center morph through a single expanding radar ring into the botanical directional arrow, read the distance above the compass, and see controls and GPS accuracy below.
+- **Ownership**: Idle logo prompt state, single-ring radar search state, live compass (or static North-up degraded view with `No compass sensor` pill), distance/GPS accuracy readout, and boxless retry/error states.
 
 ### 2. Sensors & Permission Lifecycle (`src/sensors/`)
 - **Why**: Geolocation and DeviceOrientation behave differently across iOS Safari, Android Chrome, and desktop browsers, and drain battery if left running in background tabs.
-- **Ownership**: Synchronous iOS compass permission on button tap, `watchPosition` lifecycle, platform heading normalization (`webkitCompassHeading` vs. `deviceorientationabsolute` + `screen.orientation.angle`), degraded-mode detection, and `visibilitychange` pause/resume.
+- **Ownership**: Synchronous iOS compass permission on compass logo or retry tap, `watchPosition` lifecycle with sequence-guarded callbacks across retries and `visibilitychange` pause/resume, platform heading normalization (`webkitCompassHeading` vs. `deviceorientationabsolute` + `screen.orientation.angle`), and degraded-mode detection.
 
 ### 3. Pure Geodesic & Heading Engine (`src/geo/`)
 - **Why**: Bearing, distance, Web Mercator scaling, and compass wrap-around math are correctness-critical and must behave identically across latitudes and devices.
@@ -51,7 +51,7 @@ flowchart LR
 
 ### 4. Local Spatial Cache & Fetch Orchestrator (`src/data/`)
 - **Why**: Keep compass/walking updates instant and offline-resilient without hitting the network on every GPS update.
-- **Ownership**: Snapping coordinates to a coarse privacy-preserving grid cell, requesting `/api/trees`, caching returned candidate trees in memory/IndexedDB, aborting stale in-flight fetches, and triggering refreshes only when nearing the cached cell boundary.
+- **Ownership**: Snapping coordinates to a coarse privacy-preserving grid cell, requesting `/api/trees`, caching returned candidate trees in memory/IndexedDB, aborting stale in-flight fetches, bypassing both IndexedDB and browser HTTP cache (`cache: 'no-store'`) on explicit manual re-search (`forceRefresh`), and triggering refreshes only when nearing the cached cell boundary.
 
 ### 5. Edge Worker, COG Reader & Security (`worker/`, `wrangler.json`, `public/_headers`)
 - **Why**: Keep upstream reads bounded, fast, and shared across users via edge caching; avoid exposing exact user GPS upstream; protect stale PWA clients from chunk-load crashes.

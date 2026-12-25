@@ -37,7 +37,7 @@ These invariants describe **what must remain true and why** across Treefinder's 
 ## Frontend UX & Accessibility (`src/`)
 
 - **Single-Screen Simplicity & Instant Startup**: Keep the initial screen minimal (interactive compass logo -> radar search -> live directional arrow) with zero heavy map-SDK bundles on the critical path.
-- **Outdoor Legibility & Reduced Motion**: Maintain high contrast for bright-sunlight readability, respect `prefers-reduced-motion` on compass rotation animations, and throttle `aria-live` updates so live degree ticks do not flood screen readers.
+- **Outdoor Legibility & Reduced Motion**: Maintain high contrast for bright-sunlight readability, respect `prefers-reduced-motion` on compass and radar animations, and throttle `aria-live` updates so live degree ticks do not flood screen readers.
 
 ## Testing (`tests/`)
 
