@@ -1246,4 +1246,45 @@ describe('COG Reader allowlist, parsing, and canopy extraction', () => {
     expect(second.stats.headerCacheMisses).toBe(0);
     expect(s3Calls).toBe(1);
   });
+
+  it('rejects when a referenced COG data range returns HTTP 404 after a valid header load', async () => {
+    const center = { lat: 59.9139, lon: 10.7522 };
+    const centerMerc = wgs84ToMercator(center);
+    const width = 64;
+    const height = 64;
+    const scale = 2.0;
+    const cogBytes = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: centerMerc.x - (width / 2) * scale,
+      tieY: centerMerc.y + (height / 2) * scale,
+      pixels: new Uint8Array(width * height),
+    });
+
+    const data404Fetch: typeof fetch = async (_input, init) => {
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      if (rangeHeader.startsWith('bytes=0-')) {
+        return new Response(new Uint8Array(cogBytes), { status: 206 });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    await expect(fetchChmTrees(center, 250, data404Fetch)).rejects.toThrow(/data range.*404/i);
+  });
+
+  it('terminates cleanly when mergeAndThinTreeCandidates is called with maxCandidates < 4 across all quadrants', () => {
+    const center = { lat: 59.9139, lon: 10.7522 };
+    const candidates = [
+      { id: 'nw', coords: { lat: center.lat + 0.0005, lon: center.lon - 0.001 }, heightMeters: 12, source: 'chmv2' as const },
+      { id: 'ne', coords: { lat: center.lat + 0.0005, lon: center.lon + 0.001 }, heightMeters: 15, source: 'chmv2' as const },
+      { id: 'sw', coords: { lat: center.lat - 0.0005, lon: center.lon - 0.001 }, heightMeters: 10, source: 'chmv2' as const },
+      { id: 'se', coords: { lat: center.lat - 0.0005, lon: center.lon + 0.001 }, heightMeters: 18, source: 'chmv2' as const },
+    ];
+
+    const result = mergeAndThinTreeCandidates(candidates, center, 600, 2);
+    expect(result.length).toBeLessThanOrEqual(2);
+    expect(result.length).toBe(2);
+  });
 });

@@ -154,4 +154,41 @@ describe('OSM Overpass fallback query, remark errors, cooldown, and uniform thin
     const maxDistance = Math.max(...candidates.map((c) => haversineDistanceMeters(center, c.coords)));
     expect(maxDistance).toBeGreaterThan(450);
   });
+
+  it('clamps HTTP-date Retry-After headers on 503 responses to [5s, 120s]', async () => {
+    vi.useFakeTimers();
+    const baseTime = new Date('2026-12-25T15:00:00Z');
+    vi.setSystemTime(baseTime);
+
+    let calls = 0;
+    const stubFetch: typeof fetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        // 10 minutes in the future -> must clamp to 120s
+        return new Response('Service Unavailable', {
+          status: 503,
+          headers: { 'Retry-After': new Date(baseTime.getTime() + 600_000).toUTCString() },
+        });
+      }
+      return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+    };
+
+    await expect(fetchOsmFallbackTrees({ lat: 59.91, lon: 10.75 }, 600, stubFetch)).rejects.toThrow(
+      /HTTP 503/
+    );
+    expect(calls).toBe(1);
+
+    // At +119s: still cooling down
+    vi.setSystemTime(new Date(baseTime.getTime() + 119_000));
+    await expect(
+      fetchOsmFallbackTrees({ lat: 59.91, lon: 10.75 }, 600, stubFetch)
+    ).rejects.toBeInstanceOf(OverpassCooldownError);
+    expect(calls).toBe(1);
+
+    // At +121s: recovered because cooldown was clamped to 120s
+    vi.setSystemTime(new Date(baseTime.getTime() + 121_000));
+    const recovered = await fetchOsmFallbackTrees({ lat: 59.91, lon: 10.75 }, 600, stubFetch);
+    expect(recovered).toEqual([]);
+    expect(calls).toBe(2);
+  });
 });

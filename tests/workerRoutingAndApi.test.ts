@@ -644,4 +644,41 @@ describe('Worker /api/trees validation, privacy quantization, and fallback', () 
     expect(res.status).toBe(504);
     expect(res.headers.get('Cache-Control')).toBe('no-store');
   });
+
+  it('returns empty body on HEAD /api/trees 405 and 502 no-store on non-timeout Overpass remark errors', async () => {
+    const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
+
+    const head405 = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75', {
+        method: 'HEAD',
+      }),
+      env
+    );
+    expect(head405.status).toBe(405);
+    expect(head405.headers.get('Allow')).toBe('GET');
+    expect(await head405.text()).toBe('');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('dataforgood-fb-data.s3.amazonaws.com')) {
+          return new Response('Missing', { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            elements: [],
+            remark: 'runtime error: Query ran out of memory in "around".',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const oomRes = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
+      env
+    );
+    expect(oomRes.status).toBe(502);
+    expect(oomRes.headers.get('Cache-Control')).toBe('no-store');
+  });
 });

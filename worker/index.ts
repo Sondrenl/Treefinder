@@ -198,7 +198,7 @@ async function handleTreesApi(
   ctx?: WorkerExecutionContext
 ): Promise<Response> {
   if (request.method !== 'GET') {
-    return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET' });
+    return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET' }, request.method);
   }
 
   const fetchSite = request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
@@ -269,6 +269,7 @@ async function handleTreesApi(
   let chmEffectiveRadius = 0;
   let chmMs = 0;
   let chmQuadkeys = 0;
+  let chmQuadkeysFound = 0;
   let chmHeaderHits = 0;
   let chmHeaderMisses = 0;
   let chmUsedOverview = false;
@@ -290,6 +291,7 @@ async function handleTreesApi(
     chmTileFound = chmResult.tileFound;
     chmEffectiveRadius = chmResult.effectiveRadiusMeters;
     chmQuadkeys = chmResult.stats.quadkeysQueried;
+    chmQuadkeysFound = chmResult.stats.quadkeysFound;
     chmHeaderHits = chmResult.stats.headerCacheHits;
     chmHeaderMisses = chmResult.stats.headerCacheMisses;
     chmUsedOverview = chmResult.stats.usedOverview;
@@ -364,6 +366,7 @@ async function handleTreesApi(
         osmMs,
         totalMs: Math.max(0, Date.now() - lookupStartMs),
         chmQuadkeys,
+        chmQuadkeysFound,
         chmTileFound,
         chmHeaderHits,
         chmHeaderMisses,
@@ -407,6 +410,7 @@ async function handleTreesApi(
       osmMs,
       totalMs: Math.max(0, Date.now() - lookupStartMs),
       chmQuadkeys,
+      chmQuadkeysFound,
       chmTileFound,
       chmHeaderHits,
       chmHeaderMisses,

@@ -750,7 +750,6 @@ async function loadCogHeaderBuffer(
   if (requiredBytes > headerResult.buffer.byteLength) {
     headerResult = await fetchRangeBytes(url, 0, requiredBytes - 1, fetchImpl);
     if (headerResult.status === 404) {
-      await cacheMissingHeader();
       return { ...headerResult, headerCacheHit: false };
     }
   }
@@ -1011,7 +1010,9 @@ async function fetchAndExtractQuadKeyWindow(
   await Promise.all(
     rangeRuns.map(async (run) => {
       const runRes = await fetchRangeBytes(url, run.start, run.endInclusive, fetchImpl);
-      if (runRes.status === 404) return;
+      if (runRes.status === 404) {
+        throw new Error('COG tile data range returned HTTP 404');
+      }
       const runBytes = new Uint8Array(runRes.buffer);
 
       await Promise.all(
@@ -1193,6 +1194,16 @@ export async function fetchChmTrees(
     planMercRadius *= 0.85;
   }
 
+  // If shrinking alone cannot satisfy the shared tile cap (e.g., 4-way corner with tiny tiles),
+  // drop lowest-priority non-primary quadkeys while keeping the primary quadkey intact.
+  let totalPlannedTiles = activePlans.reduce((sum, p) => sum + p.tileCount, 0);
+  while (activePlans.length > 1 && totalPlannedTiles > MAX_TOTAL_TILES_PER_REQUEST) {
+    const dropped = activePlans.pop();
+    if (dropped) {
+      totalPlannedTiles -= dropped.tileCount;
+    }
+  }
+
   if (activePlans.length === 0) {
     if (errors.length > 0) {
       throw pickPreferredError(errors);
@@ -1200,17 +1211,18 @@ export async function fetchChmTrees(
     return { candidates: [], tileFound: true, effectiveRadiusMeters: 0, stats };
   }
 
+  const fetchablePlans: PlannedWindow[] = [];
   for (const plan of activePlans) {
     try {
       plan.selectedTiles = collectSelectedTiles(plan);
+      fetchablePlans.push(plan);
     } catch (err) {
       errors.push(err);
-      plan.selectedTiles = [];
     }
   }
 
   const fetchOutcomes = await Promise.allSettled(
-    activePlans.map((plan) => fetchAndExtractQuadKeyWindow(plan, center, clampedRadius, fetchImpl))
+    fetchablePlans.map((plan) => fetchAndExtractQuadKeyWindow(plan, center, clampedRadius, fetchImpl))
   );
 
   const succeeded: Array<{ candidates: TreeCandidate[]; rect: MercatorRect; scale: number }> = [];

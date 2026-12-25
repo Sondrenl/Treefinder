@@ -359,7 +359,8 @@ export function mergeAndThinTreeCandidates(
   if (survivors.length > maxCandidates) {
     const baseEntries = survivors;
     let stride = Math.ceil(Math.sqrt(baseEntries.length / maxCandidates));
-    while (survivors.length > maxCandidates) {
+    const maxAttempts = 64;
+    for (let attempt = 0; attempt < maxAttempts && survivors.length > maxCandidates; attempt += 1) {
       const coarseMap = new Map<
         string,
         { candidate: TreeCandidate; distanceMeters: number; gx: number; gy: number }
@@ -378,8 +379,16 @@ export function mergeAndThinTreeCandidates(
         }
       }
 
-      survivors = Array.from(coarseMap.values());
-      if (survivors.length <= maxCandidates) break;
+      const nextSurvivors = Array.from(coarseMap.values());
+      if (nextSurvivors.length <= maxCandidates) {
+        survivors = nextSurvivors;
+        break;
+      }
+      if (nextSurvivors.length <= 4 && maxCandidates < 4) {
+        survivors = nextSurvivors;
+        break;
+      }
+      survivors = nextSurvivors;
       stride += 1;
     }
   }
