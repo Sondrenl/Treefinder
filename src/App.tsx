@@ -265,6 +265,19 @@ export const App: React.FC = () => {
             Click to locate tree
           </p>
         )}
+
+        {sensors.phase === 'active' && distanceDisplay && nearest && (
+          <div
+            className={`flex items-baseline gap-1.5 text-md-on-surface leading-none transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
+          >
+            <span className="text-5xl sm:text-6xl font-mono font-extrabold tracking-tighter tabular-nums">
+              {distanceDisplay.value}
+            </span>
+            <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
+              {distanceDisplay.unit}
+            </span>
+          </div>
+        )}
       </div>
 
       <CompassDial
@@ -279,26 +292,6 @@ export const App: React.FC = () => {
       />
 
       <div className="w-full max-w-sm h-full flex flex-col items-center justify-start pt-4 gap-3.5">
-        {/* Distance readout beneath the compass */}
-        {sensors.phase === 'active' && distanceDisplay && nearest && (
-          <div
-            className={`flex flex-col items-center transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
-          >
-            <div className="flex items-baseline gap-1.5 text-md-on-surface leading-none">
-              <span className="text-5xl font-mono font-extrabold tracking-tighter tabular-nums">
-                {distanceDisplay.value}
-              </span>
-              <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
-                {distanceDisplay.unit}
-              </span>
-            </div>
-            {sensors.compassMode === 'static-north' && (
-              <div className="mt-1.5 text-sm font-semibold text-md-tertiary font-mono">
-                {nearest.cardinal}
-              </div>
-            )}
-          </div>
-        )}
 
         {/* Active controls & telemetry chips */}
         {(sensors.phase === 'locating' || sensors.phase === 'active') && (
@@ -388,9 +381,7 @@ export const App: React.FC = () => {
 
                 {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
                   <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                    {sensors.compassReason === 'ios-denied'
-                      ? 'North-up · Motion denied'
-                      : 'North-up · No compass'}
+                    Compass not available
                   </span>
                 )}
               </div>

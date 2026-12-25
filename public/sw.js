@@ -1,5 +1,12 @@
-const SHELL_CACHE = 'treefinder-shell-v1';
-const SHELL_ASSETS = ['/', '/manifest.json', '/favicon.svg'];
+const SHELL_CACHE = 'treefinder-shell-v2';
+const SHELL_ASSETS = [
+  '/',
+  '/manifest.json',
+  '/favicon.ico',
+  '/favicon-32x32.png',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

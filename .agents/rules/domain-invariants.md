@@ -16,7 +16,7 @@ These invariants describe **what must remain true and why** across Treefinder's 
   - iOS Safari: use clockwise `webkitCompassHeading` (checking `webkitCompassAccuracy` when present).
   - Android / Chromium: use `deviceorientationabsolute` with `(360 - alpha + screenOrientationAngle) % 360`.
   - Relative-only `deviceorientation` (`absolute !== true` without `webkitCompassHeading`) must **never** drive a North-referenced compass arrow.
-- **Honest Degraded Compass & GPS Recovery**: If compass orientation is unavailable, unsupported (desktop), or denied, never display a frozen arrow pretending to rotate live — switch cleanly to a North-up static bearing dial + cardinal text (e.g., `"48 m NE"`) and label live compass as unavailable. If GPS is denied, unavailable, or times out, surface an actionable error and allow retrying without reloading the page.
+- **Honest Degraded Compass & GPS Recovery**: If compass orientation is unavailable, unsupported (desktop), or denied, never display a frozen arrow pretending to rotate live — switch cleanly to a North-up static bearing dial and label live compass as unavailable (`"Compass not available"`). If GPS is denied, unavailable, or times out, surface an actionable error and allow retrying without reloading the page.
 - **Battery & Listener Hygiene**: Pause or tear down `watchPosition` and orientation listeners when `document.visibilityState === 'hidden'` or on unmount/reset. Never accumulate duplicate listeners across retries.
 
 ## Canopy / Tree Detection & Spatial Caching (`src/data/`, `worker/`)

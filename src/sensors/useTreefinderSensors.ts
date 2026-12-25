@@ -11,7 +11,6 @@ import {
 export type SensorPhase = 'idle' | 'locating' | 'active' | 'error';
 export type GpsErrorCode = 'unsupported' | 'denied' | 'unavailable' | 'timeout';
 export type CompassMode = 'pending' | 'live' | 'static-north';
-export type CompassUnavailableReason = 'ios-denied' | 'unsupported' | 'no-absolute-signal';
 type OrientationPermissionState = 'unknown' | 'pending' | 'granted' | 'denied';
 
 export interface PositionFix {
@@ -47,7 +46,6 @@ export function useTreefinderSensors() {
   const [position, setPosition] = useState<PositionFix | null>(null);
   const [gpsError, setGpsError] = useState<GpsErrorCode | null>(null);
   const [compassMode, setCompassMode] = useState<CompassMode>('pending');
-  const [compassReason, setCompassReason] = useState<CompassUnavailableReason | null>(null);
   const [headingDegrees, setHeadingDegrees] = useState<number | null>(null);
   const [headingAccuracyDegrees, setHeadingAccuracyDegrees] = useState<number | null>(null);
   const [isPaused, setIsPaused] = useState(false);
@@ -98,7 +96,6 @@ export function useTreefinderSensors() {
       setHeadingDegrees(smoothed);
       setHeadingAccuracyDegrees(sample.accuracyDegrees);
       setCompassMode('live');
-      setCompassReason(null);
     },
     [clearCompassTimer]
   );
@@ -134,7 +131,6 @@ export function useTreefinderSensors() {
     }
     if (!('DeviceOrientationEvent' in window)) {
       setCompassMode('static-north');
-      setCompassReason('unsupported');
       return;
     }
     if (orientationBoundRef.current) return;
@@ -155,7 +151,6 @@ export function useTreefinderSensors() {
         activeRef.current
       ) {
         setCompassMode('static-north');
-        setCompassReason('no-absolute-signal');
         setHeadingDegrees(null);
         setHeadingAccuracyDegrees(null);
       }
@@ -226,7 +221,6 @@ export function useTreefinderSensors() {
     setIsPaused(false);
     setPosition(null);
     setGpsError(null);
-    setCompassReason(null);
     setCompassMode('pending');
     setHeadingDegrees(null);
     setHeadingAccuracyDegrees(null);
@@ -253,7 +247,6 @@ export function useTreefinderSensors() {
                 orientationPermissionStateRef.current = 'denied';
                 detachOrientationListeners();
                 setCompassMode('static-north');
-                setCompassReason('ios-denied');
               }
             },
             () => {
@@ -261,14 +254,12 @@ export function useTreefinderSensors() {
               orientationPermissionStateRef.current = 'denied';
               detachOrientationListeners();
               setCompassMode('static-north');
-              setCompassReason('ios-denied');
             }
           );
         } catch {
           orientationPermissionStateRef.current = 'denied';
           detachOrientationListeners();
           setCompassMode('static-north');
-          setCompassReason('ios-denied');
         }
       } else {
         orientationPermissionStateRef.current = 'granted';
@@ -277,7 +268,6 @@ export function useTreefinderSensors() {
     } else {
       orientationPermissionStateRef.current = 'denied';
       setCompassMode('static-north');
-      setCompassReason('unsupported');
     }
 
     stopGeolocation();
@@ -296,7 +286,6 @@ export function useTreefinderSensors() {
     setPosition(null);
     setGpsError(null);
     setCompassMode('pending');
-    setCompassReason(null);
     setHeadingDegrees(null);
     setHeadingAccuracyDegrees(null);
     setIsPaused(false);
@@ -338,7 +327,6 @@ export function useTreefinderSensors() {
     position,
     gpsError,
     compassMode,
-    compassReason,
     headingDegrees,
     headingAccuracyDegrees,
     isPaused,
