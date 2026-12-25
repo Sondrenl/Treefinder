@@ -39,12 +39,11 @@ const FOREST_LEAF = 'var(--color-logo-leaf)';
 const BARK_DARK = 'var(--color-md-tertiary)';
 const BARK_LIGHT = '#B08D6A';
 
-const RADAR_RING_DELAYS = ['0s', '-0.56s', '-1.12s', '-1.68s', '-2.24s'] as const;
+const RADAR_RING_DELAYS = ['0s', '0.28s', '0.56s'] as const;
 const STATIC_RADAR_RINGS = [
-  { r: 26, opacity: 0.55 },
-  { r: 46, opacity: 0.36 },
-  { r: 66, opacity: 0.2 },
-  { r: 86, opacity: 0.08 },
+  { r: 30, opacity: 0.55 },
+  { r: 56, opacity: 0.34 },
+  { r: 82, opacity: 0.14 },
 ] as const;
 
 type CenterMode = 'tree' | 'radar' | 'arrow' | 'empty';
