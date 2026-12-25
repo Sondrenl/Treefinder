@@ -7,6 +7,11 @@ import {
 import { isValidCoords } from '../geo/geodesic.ts';
 import type { Coords } from '../geo/types.ts';
 import {
+  type GoodGpsFix,
+  isGpsAccuracySpike,
+  updateLastGoodGpsFix,
+} from './gpsFilter.ts';
+import {
   getScreenOrientationAngle,
   normalizeOrientationEvent,
   type OrientationReading,
@@ -35,10 +40,6 @@ interface DeviceOrientationConstructorWithPermission {
 const COMPASS_SIGNAL_TIMEOUT_MS = 3_500;
 const HEADING_SMOOTHING_TAU_MS = 120;
 const HEADING_EMIT_MIN_DELTA_DEG = 0.35;
-const GPS_GOOD_FIX_MAX_ACCURACY_METERS = 35;
-const GPS_GOOD_FIX_WINDOW_MS = 12_000;
-const GPS_SPIKE_MIN_ACCURACY_METERS = 80;
-const GPS_SPIKE_RATIO = 3;
 const GEOLOCATION_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
   timeout: 15_000,
@@ -67,7 +68,7 @@ export function useTreefinderSensors() {
   const smoothedHeadingRef = useRef<number | null>(null);
   const lastHeadingTimeRef = useRef<number | null>(null);
   const lastEmittedHeadingRef = useRef<number | null>(null);
-  const lastGoodFixRef = useRef<{ accuracyMeters: number; timestamp: number } | null>(null);
+  const lastGoodFixRef = useRef<GoodGpsFix | null>(null);
   const compassTimeoutRef = useRef<number | null>(null);
   const orientationBoundRef = useRef(false);
   const orientationPermissionStateRef = useRef<OrientationPermissionState>('unknown');
@@ -215,26 +216,15 @@ export function useTreefinderSensors() {
 
         const accuracyMeters = Number.isFinite(accuracy) ? Math.max(0, Math.round(accuracy)) : 0;
         const fixTimestamp = geoPos.timestamp || Date.now();
-        const prevGood = lastGoodFixRef.current;
-        const ageMs = prevGood !== null ? fixTimestamp - prevGood.timestamp : -1;
-
-        if (
-          prevGood !== null &&
-          ageMs >= 0 &&
-          ageMs <= GPS_GOOD_FIX_WINDOW_MS &&
-          accuracyMeters > GPS_SPIKE_MIN_ACCURACY_METERS &&
-          accuracyMeters > prevGood.accuracyMeters * GPS_SPIKE_RATIO
-        ) {
+        if (isGpsAccuracySpike(lastGoodFixRef.current, accuracyMeters, fixTimestamp)) {
           return;
         }
-
-        if (
-          Number.isFinite(accuracy) &&
-          accuracyMeters > 0 &&
-          accuracyMeters <= GPS_GOOD_FIX_MAX_ACCURACY_METERS
-        ) {
-          lastGoodFixRef.current = { accuracyMeters, timestamp: fixTimestamp };
-        }
+        lastGoodFixRef.current = updateLastGoodGpsFix(
+          lastGoodFixRef.current,
+          accuracy,
+          accuracyMeters,
+          fixTimestamp
+        );
 
         setGpsError(null);
         setPosition({

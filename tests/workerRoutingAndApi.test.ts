@@ -226,6 +226,37 @@ describe('Cloudflare Worker asset routing and security headers', () => {
     });
     const idempHtml = await idempRes.text();
     expect(idempHtml.match(/beacon\.min\.js/g)).toHaveLength(1);
+
+    // Non-HTML static GET with valid token skips beacon injection
+    const { env: jsonEnv } = createMockAssets(
+      () =>
+        new Response('{"name":"Treefinder"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+    );
+    const jsonRes = await worker.fetch(new Request('https://treefinder.namlos.studio/manifest.json'), {
+      ...jsonEnv,
+      CF_WEB_ANALYTICS_TOKEN: token,
+    });
+    expect(await jsonRes.text()).not.toContain('beacon.min.js');
+
+    // HTML without </body> falls back to appending beacon cleanly
+    const bareHtml = '<!doctype html><html><div id="root"></div></html>';
+    const { env: bareEnv } = createMockAssets(
+      () =>
+        new Response(bareHtml, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+    );
+    const bareRes = await worker.fetch(new Request('https://treefinder.namlos.studio/'), {
+      ...bareEnv,
+      CF_WEB_ANALYTICS_TOKEN: token,
+    });
+    const bareOut = await bareRes.text();
+    expect(bareOut).toContain('https://static.cloudflareinsights.com/beacon.min.js');
+    expect(bareOut.endsWith('</script>')).toBe(true);
   });
 });
 

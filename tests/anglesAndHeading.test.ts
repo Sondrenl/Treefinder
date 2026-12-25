@@ -135,6 +135,10 @@ describe('cross-platform heading normalization', () => {
       { trueHeading: 215, pitchUp: 75, twist: -20, screen: 0 },
       // Landscape-primary (screen=90°): rotated 90° CCW so device +X points up (+15° wrist twist)
       { trueHeading: 45, pitchUp: 75, twist: 90 + 15, screen: 90 },
+      // Upside-down portrait (screen=180°): rotated 180° so device -Y points up
+      { trueHeading: 120, pitchUp: 75, twist: 180 + 12, screen: 180 },
+      // Landscape-secondary (screen=270°): rotated 90° CW so device -X points up
+      { trueHeading: 310, pitchUp: 75, twist: 270 - 15, screen: 270 },
     ];
 
     for (const pose of uprightPoses) {
@@ -147,6 +151,17 @@ describe('cross-platform heading normalization', () => {
       expect(Math.abs(shortestAngleDelta(pose.trueHeading, sample?.headingDegrees ?? 0))).toBeLessThan(
         1
       );
+    }
+
+    // Intermediate blend zone (0.35 < topZ < 0.65, pitchUp=30° -> topZ=0.5) across the 359° / 0° seam
+    for (const seamHeading of [359, 0, 1]) {
+      const e = eulerFromPhysicalPose(seamHeading, 30, 0);
+      const sample = normalizeOrientationEvent(
+        { alpha: e.alpha, beta: e.beta, gamma: e.gamma, absolute: true },
+        0
+      );
+      expect(sample).not.toBeNull();
+      expect(Math.abs(shortestAngleDelta(seamHeading, sample?.headingDegrees ?? 0))).toBeLessThan(1);
     }
 
     // Tilted away from user (beta = -30°): must NOT flip 180° onto back vector
@@ -167,5 +182,35 @@ describe('cross-platform heading normalization', () => {
     expect(aMed).toBeLessThan(aSlow);
     expect(aSlow).toBeLessThan(1);
     expect(computeSmoothingAlpha(0, 120)).toBe(0.28);
+  });
+});
+
+describe('GPS accuracy spike filter', () => {
+  it('rejects transient coarse spikes within 12s while allowing initial, expired, and out-of-order fixes', async () => {
+    const { isGpsAccuracySpike, updateLastGoodGpsFix } = await import('../src/sensors/gpsFilter.ts');
+    const t0 = 100_000;
+
+    // Initial coarse fix with no baseline must be accepted
+    expect(isGpsAccuracySpike(null, 150, t0)).toBe(false);
+
+    // Non-finite or 0m accuracy must never be saved as a baseline good fix
+    expect(updateLastGoodGpsFix(null, Number.NaN, 0, t0)).toBeNull();
+    expect(updateLastGoodGpsFix(null, 0, 0, t0)).toBeNull();
+
+    // Valid accurate fix establishes baseline
+    const good = updateLastGoodGpsFix(null, 12, 12, t0);
+    expect(good).toEqual({ accuracyMeters: 12, timestamp: t0 });
+
+    // Spike (> 80m AND > 3x 12m) within 12s window is rejected
+    expect(isGpsAccuracySpike(good, 120, t0 + 5_000)).toBe(true);
+
+    // Slightly worse reading (<= 80m) is accepted
+    expect(isGpsAccuracySpike(good, 60, t0 + 5_000)).toBe(false);
+
+    // After 12s window expires, coarse fix is accepted so indoors never hangs
+    expect(isGpsAccuracySpike(good, 150, t0 + 12_001)).toBe(false);
+
+    // Out-of-order negative age does not trigger spike rejection
+    expect(isGpsAccuracySpike(good, 150, t0 - 1_000)).toBe(false);
   });
 });
