@@ -262,7 +262,7 @@ export const App: React.FC = () => {
       <div className="w-full max-w-sm h-full flex flex-col items-center justify-end pb-4">
         {sensors.phase === 'idle' && (
           <p className="text-xl sm:text-2xl font-semibold tracking-tight text-md-primary">
-            Click to locate tree
+            Tap to find a tree
           </p>
         )}
 
