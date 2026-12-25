@@ -291,7 +291,7 @@ export const App: React.FC = () => {
         onActivate={handleLocateClick}
       />
 
-      <div className="w-full max-w-sm h-full flex flex-col items-center justify-start pt-4 gap-3.5">
+      <div className="relative z-10 w-full max-w-sm h-full flex flex-col items-center justify-start pt-4 gap-3.5">
 
         {/* Active controls & telemetry chips */}
         {(sensors.phase === 'locating' || sensors.phase === 'active') && (
