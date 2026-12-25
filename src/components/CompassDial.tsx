@@ -39,6 +39,14 @@ const FOREST_LEAF = 'var(--color-logo-leaf)';
 const BARK_DARK = 'var(--color-md-tertiary)';
 const BARK_LIGHT = '#B08D6A';
 
+const RADAR_RING_DELAYS = ['0s', '-0.56s', '-1.12s', '-1.68s', '-2.24s'] as const;
+const STATIC_RADAR_RINGS = [
+  { r: 26, opacity: 0.55 },
+  { r: 46, opacity: 0.36 },
+  { r: 66, opacity: 0.2 },
+  { r: 86, opacity: 0.08 },
+] as const;
+
 type CenterMode = 'tree' | 'radar' | 'arrow' | 'empty';
 
 interface TickSegment {
@@ -180,17 +188,6 @@ export const CompassDial: React.FC<CompassDialProps> = ({
         <clipPath id="compass-inner-clip">
           <circle cx={CENTER} cy={CENTER} r="99" />
         </clipPath>
-        <linearGradient
-          id="radar-sweep-grad"
-          gradientUnits="userSpaceOnUse"
-          x1="93"
-          y1="139"
-          x2="180"
-          y2="84"
-        >
-          <stop offset="0%" stopColor={FOREST_DARK} stopOpacity="0" />
-          <stop offset="100%" stopColor={FOREST_DARK} stopOpacity="0.34" />
-        </linearGradient>
       </defs>
 
       {/* Rotating compass rose matching the logo geometry */}
@@ -330,7 +327,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
           />
         </g>
 
-        {/* Layer 2: Radar blip search animation */}
+        {/* Layer 2: Radar search rings */}
         <g
           style={{
             opacity: centerMode === 'radar' ? 1 : 0,
@@ -340,123 +337,34 @@ export const CompassDial: React.FC<CompassDialProps> = ({
             pointerEvents: 'none',
           }}
         >
-          <circle
-            cx={CENTER}
-            cy={CENTER}
-            r="30"
-            fill="none"
-            stroke={FOREST_DARK}
-            strokeWidth="1.2"
-            opacity="0.16"
-          />
-          <circle
-            cx={CENTER}
-            cy={CENTER}
-            r="58"
-            fill="none"
-            stroke={FOREST_DARK}
-            strokeWidth="1.2"
-            opacity="0.16"
-          />
-          <circle
-            cx={CENTER}
-            cy={CENTER}
-            r="84"
-            fill="none"
-            stroke={FOREST_DARK}
-            strokeWidth="1.2"
-            opacity="0.16"
-          />
-          <line
-            x1={CENTER - 92}
-            y1={CENTER}
-            x2={CENTER + 92}
-            y2={CENTER}
-            stroke={FOREST_DARK}
-            strokeWidth="1"
-            opacity="0.12"
-          />
-          <line
-            x1={CENTER}
-            y1={CENTER - 92}
-            x2={CENTER}
-            y2={CENTER + 92}
-            stroke={FOREST_DARK}
-            strokeWidth="1"
-            opacity="0.12"
-          />
-
-          {centerMode === 'radar' && !prefersReducedMotion && (
-            <>
-              <circle
-                cx={CENTER}
-                cy={CENTER}
-                r="88"
-                fill="none"
-                stroke={FOREST_DARK}
-                strokeWidth="2"
-                className="radar-pulse"
-              />
-              <circle
-                cx={CENTER}
-                cy={CENTER}
-                r="88"
-                fill="none"
-                stroke={FOREST_DARK}
-                strokeWidth="2"
-                className="radar-pulse-delayed"
-              />
-              <g className="radar-sweep">
-                <path
-                  d={`M ${String(CENTER)} ${String(CENTER)} L 93 139.4 A 96 96 0 0 1 ${String(CENTER)} 84 Z`}
-                  fill="url(#radar-sweep-grad)"
-                />
-                <line
-                  x1={CENTER}
-                  y1={CENTER}
-                  x2={CENTER}
-                  y2="84"
+          {prefersReducedMotion
+            ? STATIC_RADAR_RINGS.map((ring) => (
+                <circle
+                  key={ring.r}
+                  cx={CENTER}
+                  cy={CENTER}
+                  r={ring.r}
+                  fill="none"
                   stroke={FOREST_DARK}
-                  strokeWidth="1.8"
-                  opacity="0.72"
+                  strokeWidth="1.5"
+                  opacity={ring.opacity}
                 />
-              </g>
-            </>
-          )}
-
-          <circle
-            cx="218"
-            cy="132"
-            r="4.2"
-            fill={FOREST_LEAF}
-            className={centerMode === 'radar' && !prefersReducedMotion ? 'radar-blip-a' : undefined}
-            opacity={prefersReducedMotion ? 0.65 : undefined}
-          />
-          <circle
-            cx="142"
-            cy="154"
-            r="3.4"
-            fill={FOREST_DARK}
-            className={centerMode === 'radar' && !prefersReducedMotion ? 'radar-blip-b' : undefined}
-            opacity={prefersReducedMotion ? 0.5 : undefined}
-          />
-          <circle
-            cx="204"
-            cy="226"
-            r="3.8"
-            fill={FOREST_LEAF}
-            className={centerMode === 'radar' && !prefersReducedMotion ? 'radar-blip-c' : undefined}
-            opacity={prefersReducedMotion ? 0.55 : undefined}
-          />
-
-          <circle
-            cx={CENTER}
-            cy={CENTER}
-            r="6"
-            fill={FOREST_DARK}
-            stroke="#FFFFFF"
-            strokeWidth="2.5"
-          />
+              ))
+            : centerMode === 'radar' &&
+              RADAR_RING_DELAYS.map((delay) => (
+                <circle
+                  key={delay}
+                  cx={CENTER}
+                  cy={CENTER}
+                  r="92"
+                  fill="none"
+                  stroke={FOREST_DARK}
+                  strokeWidth="1.5"
+                  vectorEffect="non-scaling-stroke"
+                  className="radar-ring"
+                  style={{ animationDelay: delay }}
+                />
+              ))}
         </g>
 
         {/* Layer 3: Two-tone faceted direction arrow pointing toward the nearest tree */}

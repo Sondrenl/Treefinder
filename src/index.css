@@ -105,19 +105,14 @@ a {
   touch-action: manipulation;
 }
 
-@keyframes treefinder-radar-sweep {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes treefinder-radar-pulse {
+@keyframes treefinder-radar-ring {
   0% {
-    transform: scale(0.15);
-    opacity: 0.6;
+    transform: scale(0.08);
+    opacity: 0;
+  }
+  15% {
+    transform: scale(0.22);
+    opacity: 0.65;
   }
   100% {
     transform: scale(1);
@@ -125,68 +120,14 @@ a {
   }
 }
 
-@keyframes treefinder-radar-blip {
-  0%,
-  100% {
-    transform: scale(0.9);
-    opacity: 0.12;
-  }
-  30% {
-    transform: scale(1.25);
-    opacity: 0.9;
-  }
-  65% {
-    transform: scale(1);
-    opacity: 0.2;
-  }
-}
-
-.radar-sweep,
-.radar-pulse,
-.radar-pulse-delayed {
+.radar-ring {
   transform-box: view-box;
   transform-origin: 180px 180px;
-}
-
-.radar-sweep {
-  animation: treefinder-radar-sweep 2.2s linear infinite;
-}
-
-.radar-pulse {
-  animation: treefinder-radar-pulse 2.2s ease-out infinite;
-}
-
-.radar-pulse-delayed {
-  animation: treefinder-radar-pulse 2.2s ease-out 1.1s infinite;
-}
-
-.radar-blip-a,
-.radar-blip-b,
-.radar-blip-c {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.radar-blip-a {
-  animation: treefinder-radar-blip 2.2s ease-in-out 0.2s infinite;
-}
-
-.radar-blip-b {
-  animation: treefinder-radar-blip 2.2s ease-in-out 0.95s infinite;
-}
-
-.radar-blip-c {
-  animation: treefinder-radar-blip 2.2s ease-in-out 1.6s infinite;
+  animation: treefinder-radar-ring 2.8s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .radar-sweep,
-  .radar-pulse,
-  .radar-pulse-delayed,
-  .radar-blip-a,
-  .radar-blip-b,
-  .radar-blip-c {
+  .radar-ring {
     animation: none;
   }
 }
-
