@@ -1,6 +1,6 @@
 # Treefinder — Agent Guide
 
-Treefinder is a single-screen, local-first Progressive Web App that shows the direction and distance to the nearest tree. A single **"Locate tree"** button activates device geolocation and compass orientation, then transitions directly into a live compass pointing to the closest detected tree using cached canopy/map data served through a Cloudflare Worker edge proxy.
+Treefinder is a single-screen, local-first Progressive Web App that shows the direction and distance to the nearest tree. Tapping the compass logo activates device geolocation and compass orientation, morphing the center tree into a radar search animation and then into a live directional arrow using cached canopy/map data served through a Cloudflare Worker edge proxy.
 
 - **Domain invariants**: Read [`.agents/rules/domain-invariants.md`](.agents/rules/domain-invariants.md) for non-negotiable geospatial, sensor, canopy-data, privacy, edge, and testing guarantees.
 - **Subsystem map**: Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) when you need ownership boundaries across the UI shell, sensors, geospatial engine, local cache, and Cloudflare Worker.

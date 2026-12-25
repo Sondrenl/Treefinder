@@ -29,11 +29,11 @@ interface DeviceOrientationConstructorWithPermission {
   requestPermission?: () => Promise<'granted' | 'denied'>;
 }
 
-const COMPASS_SIGNAL_TIMEOUT_MS = 2_500;
+const COMPASS_SIGNAL_TIMEOUT_MS = 3_500;
 const GEOLOCATION_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
   timeout: 15_000,
-  maximumAge: 5_000,
+  maximumAge: 0,
 };
 
 function mapGeoErrorCode(code: number): GpsErrorCode {
@@ -195,7 +195,7 @@ export function useTreefinderSensors() {
   }, [detachOrientationListeners, stopGeolocation]);
 
   /**
-   * Must be invoked directly from the "Locate tree" button click handler.
+   * Must be invoked directly from the compass logo or retry button click handler.
    * iOS Safari requires DeviceOrientationEvent.requestPermission() to run
    * synchronously on the user-gesture call stack before any await.
    */
@@ -206,6 +206,7 @@ export function useTreefinderSensors() {
     prefersAbsoluteEventRef.current = false;
     smoothedHeadingRef.current = null;
     setIsPaused(false);
+    setPosition(null);
     setGpsError(null);
     setCompassReason(null);
     setCompassMode('pending');

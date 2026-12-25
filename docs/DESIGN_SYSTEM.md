@@ -6,29 +6,30 @@ Treefinder inherits the **Luminous Cotton** Material Design 3 design language fr
 
 | Role | Token | Hex | Usage |
 | :--- | :--- | :--- | :--- |
-| Primary | `--color-md-primary` | `#2D6A4F` | Primary CTA, active compass ring, live direction pointer |
-| Primary Hover | `--color-md-primary-hover` | `#23533D` | Hover fill for primary actions |
-| Primary Container | `--color-md-primary-container` | `#D8F3DC` | Active status pill, soft brand tile tint |
+| Primary | `--color-md-primary` | `#285C45` | Compass rose linework, radar sweep/pulses, live arrow dark facet, primary recovery actions |
+| Primary Hover | `--color-md-primary-hover` | `#1E4735` | Hover fill for primary actions |
+| Logo Leaf | `--color-logo-leaf` | `#689976` | Live arrow light facet, radar blip accents |
+| Primary Container | `--color-md-primary-container` | `#D8F3DC` | Soft botanical container tint |
 | On Primary Container | `--color-md-on-primary-container` | `#081C15` | High-contrast label ink on primary container |
-| Secondary Container | `--color-md-secondary-container` | `#E6F2EB` | Canopy height chip, secondary tonal action |
-| Tertiary | `--color-md-tertiary` | `#7A5C3E` | Warm bark accent for static North-up bearing ray |
-| Error | `--color-md-error` | `#B3261E` | GPS error state ring and tinted recovery card |
+| Secondary Container | `--color-md-secondary-container` | `#E6F2EB` | Secondary tonal action |
+| Tertiary | `--color-md-tertiary` | `#7A5C3E` | Warm bark accent for static North-up arrow |
+| Error | `--color-md-error` | `#B3261E` | GPS error state and tinted recovery card |
 | Canvas / Background | `--color-md-background` | `#FFFFFF` | Pure light canvas (zero gradients or glassmorphism) |
-| Cotton Ladder | `--color-md-surface-container` .. `highest` | `#F5F6F8` / `#EEEFF3` / `#E2E5EA` | Chips, circular icon buttons, inner dial wash, skeletons |
+| Cotton Ladder | `--color-md-surface-container` .. `highest` | `#F5F6F8` / `#EEEFF3` / `#E2E5EA` | Chips, circular icon buttons, subtle surfaces |
 | Primary Ink | `--color-md-on-surface` | `#1E1B16` | Distance numerals, titles, primary labels |
 | Secondary Ink | `--color-md-on-surface-variant` | `#4B5563` | Supporting copy, chip labels |
-| Outline / Hairline | `--color-md-outline` / `outline-variant` | `#71717A` / `#E5E7EB` | Captions, subtle dividers, idle ring |
+| Outline / Hairline | `--color-md-outline` / `outline-variant` | `#71717A` / `#E5E7EB` | Captions, subtle dividers |
 
 ## Typography
 
 Self-hosted in `src/assets/fonts/` (preloaded via Vite):
 
 - **Sans**: `Roboto Flex` (`300–900` variable)
-- **Mono**: `Droid Sans Mono` (`400`), always paired with `tabular-nums` on live distance, bearing, GPS accuracy, and canopy height readouts.
+- **Mono**: `Droid Sans Mono` (`400`), always paired with `tabular-nums` on live distance, bearing, and GPS accuracy readouts.
 
 ## Shape, Elevation & Hero Workspace
 
-- **Concentric M3 Radii**: Cards `rounded-3xl` (28px), brand icon tiles `rounded-2xl` (24px), buttons/pills/chips `rounded-full`.
-- **Whisper Elevation**: `shadow-xs` on resting pills/buttons, `shadow-elevation-1..3` on the primary **Locate tree** CTA.
-- **Cardless Centerpiece**: The `CompassDial` (`w-72 h-72 sm:w-80 sm:h-80`) floats directly on `#FFFFFF` using Focus-timer's odd-harmonic (3 + 5 wave) living SVG ring while locating/tracking, settling to a crisp exact circle when idle or under `prefers-reduced-motion: reduce`.
-- **Honest Degraded Mode**: When device heading is denied, unsupported, or absent, the dial locks `N` at top, renders a dashed warm-bark true-bearing ray, and labels the badge `North-up · No compass` / `North-up · Compass denied`.
+- **Concentric M3 Radii**: Cards `rounded-3xl` (28px), buttons/pills/chips `rounded-full`.
+- **Whisper Elevation**: `shadow-xs` on resting pills and circular icon buttons, `shadow-elevation-1` on recovery buttons.
+- **Logo-First Centerpiece**: The interactive `CompassDial` (`w-72 h-72 sm:w-80 sm:h-80`) floats directly on `#FFFFFF` with no header, footer, or surrounding button. Tapping it transitions the center tree artwork into a radar blip search animation and then into a two-tone faceted directional arrow while the logo's vector compass rose rotates with upright `N`/`E`/`S`/`W` letters. Reduced motion (`prefers-reduced-motion: reduce`) disables radar animations and rotation transitions.
+- **Honest Degraded Mode**: When device heading is confirmed denied, unsupported, or absent (`static-north`), the rose locks `N` at top, the arrow switches to warm bark tones showing true bearing, and a subtle pill reads `North-up · No compass` or `North-up · Motion denied`. Live compass mode displays no mode pill.

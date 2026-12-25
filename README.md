@@ -2,7 +2,7 @@
 
 Single-screen, privacy-first Progressive Web App that points directly to the nearest detected tree.
 
-Tap **Locate tree** once to grant device geolocation and compass orientation, then follow the live compass (or honest North-up bearing dial when a live compass is unavailable). Exact GPS coordinates remain on your device — only a coarse ~450 m grid cell center is queried through the Cloudflare Worker edge proxy.
+Tap the compass logo once to grant device geolocation and compass orientation. The center tree transforms into a radar search animation and then into a live arrow pointing toward the nearest detected tree (falling back honestly to a North-up bearing dial when a live compass is unavailable). Exact GPS coordinates remain on your device — only a coarse ~450 m grid cell center is queried through the Cloudflare Worker edge proxy.
 
 ## Environments
 

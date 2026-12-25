@@ -11,7 +11,7 @@ These invariants describe **what must remain true and why** across Treefinder's 
 
 ## Sensors, Permissions & Single-Screen Flow (`src/sensors/`, `src/App.tsx`)
 
-- **Tap-Gated Permission Synergy**: The initial **"Locate tree"** button click is the single user-gesture entry point. Any iOS `DeviceOrientationEvent.requestPermission()` call must happen synchronously inside that click handler before awaiting unrelated async work, or Safari will reject it.
+- **Tap-Gated Permission Synergy**: Tapping the compass logo (or retry control) is the single user-gesture entry point. Any iOS `DeviceOrientationEvent.requestPermission()` call must happen synchronously inside that click handler before awaiting unrelated async work, or Safari will reject it.
 - **Cross-Platform Heading Integrity**:
   - iOS Safari: use clockwise `webkitCompassHeading` (checking `webkitCompassAccuracy` when present).
   - Android / Chromium: use `deviceorientationabsolute` with `(360 - alpha + screenOrientationAngle) % 360`.
@@ -36,7 +36,7 @@ These invariants describe **what must remain true and why** across Treefinder's 
 
 ## Frontend UX & Accessibility (`src/`)
 
-- **Single-Screen Simplicity & Instant Startup**: Keep the initial screen minimal (big **"Locate tree"** CTA -> compass view) with zero heavy map-SDK bundles on the critical path.
+- **Single-Screen Simplicity & Instant Startup**: Keep the initial screen minimal (interactive compass logo -> radar search -> live directional arrow) with zero heavy map-SDK bundles on the critical path.
 - **Outdoor Legibility & Reduced Motion**: Maintain high contrast for bright-sunlight readability, respect `prefers-reduced-motion` on compass rotation animations, and throttle `aria-live` updates so live degree ticks do not flood screen readers.
 
 ## Testing (`tests/`)

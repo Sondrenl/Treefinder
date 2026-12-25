@@ -7,7 +7,7 @@ This document maps **what each subsystem owns and why it exists** so contributor
 ```mermaid
 flowchart LR
     subgraph Browser["Browser / PWA (React + TypeScript + Vite)"]
-        UI["Single-Screen UI (Locate Button -> Compass View)"]
+        UI["Single-Screen UI (Interactive Compass Logo)"]
         Sensors["Geolocation & Compass Permission / Sensor Hooks"]
         Geo["Pure Geodesic & Circular Heading Engine (src/geo/)"]
         Cache["Local Spatial Cell Cache (Memory / IndexedDB)"]
@@ -38,7 +38,7 @@ flowchart LR
 ## Subsystem Ownership
 
 ### 1. Single-Screen View Shell (`src/App.tsx`, `src/components/`)
-- **Why**: Deliver one focused interaction with zero chrome — tap **"Locate tree"**, immediately transition into a high-contrast compass displaying direction and distance.
+- **Why**: Deliver one focused interaction with zero chrome — tap the compass logo, watch the center morph through a radar search into a directional arrow, and read distance and GPS accuracy below.
 - **Ownership**: Initial CTA state, loading/permission state, live compass (or static North-up degraded view), distance/accuracy readout, and retry/error states.
 
 ### 2. Sensors & Permission Lifecycle (`src/sensors/`)
