@@ -257,11 +257,11 @@ export const CompassDial: React.FC<CompassDialProps> = ({
   const arrowFilterTransition = prefersReducedMotion ? 'none' : 'filter 240ms ease';
 
   const dialContent = (
-    <div className="relative w-full h-full select-none" aria-hidden="true">
+    <div className="relative w-full h-full select-none pointer-events-none" aria-hidden="true">
       {/* Layer 0: GPU-composited rotating compass rose */}
       <div
         ref={roseLayerRef}
-        className="absolute inset-0 will-change-transform"
+        className="absolute inset-0 pointer-events-none will-change-transform"
         style={{ transform: 'rotate(0deg) translateZ(0)' }}
       >
         <svg
