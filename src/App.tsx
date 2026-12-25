@@ -211,10 +211,14 @@ export const App: React.FC = () => {
   const displayedRadius = treeData?.effectiveRadiusMeters ?? searchRadius;
 
   return (
-    <main className="min-h-[100dvh] w-full bg-md-background text-md-on-background flex flex-col items-center justify-center gap-6 px-5 py-6">
-      {sensors.phase === 'idle' && (
-        <p className="text-sm font-semibold tracking-wide text-md-primary">Click to locate tree</p>
-      )}
+    <main className="min-h-[100dvh] w-full bg-md-background text-md-on-background grid grid-rows-[1fr_auto_1fr] justify-items-center items-center px-5 py-4">
+      <div className="w-full max-w-sm h-full flex flex-col items-center justify-end pb-4">
+        {sensors.phase === 'idle' && (
+          <p className="text-sm font-semibold tracking-wide text-md-primary">
+            Click to locate tree
+          </p>
+        )}
+      </div>
 
       <CompassDial
         phase={sensors.phase}
@@ -227,143 +231,145 @@ export const App: React.FC = () => {
         onActivate={handleLocateClick}
       />
 
-      {/* Distance readout beneath the compass */}
-      {sensors.phase === 'active' && distanceDisplay && nearest && (
-        <div
-          className={`flex flex-col items-center transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
-        >
-          <div className="flex items-baseline gap-1.5 text-md-on-surface leading-none">
-            <span className="text-5xl sm:text-6xl font-mono font-extrabold tracking-tighter tabular-nums">
-              {distanceDisplay.value}
-            </span>
-            <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
-              {distanceDisplay.unit}
-            </span>
+      <div className="w-full max-w-sm h-full flex flex-col items-center justify-start pt-4 gap-3.5">
+        {/* Distance readout beneath the compass */}
+        {sensors.phase === 'active' && distanceDisplay && nearest && (
+          <div
+            className={`flex flex-col items-center transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
+          >
+            <div className="flex items-baseline gap-1.5 text-md-on-surface leading-none">
+              <span className="text-5xl font-mono font-extrabold tracking-tighter tabular-nums">
+                {distanceDisplay.value}
+              </span>
+              <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
+                {distanceDisplay.unit}
+              </span>
+            </div>
+            {sensors.compassMode === 'static-north' && (
+              <div className="mt-1.5 text-sm font-semibold text-md-tertiary font-mono">
+                {nearest.cardinal}
+              </div>
+            )}
           </div>
-          {sensors.compassMode === 'static-north' && (
-            <div className="mt-2 text-sm font-semibold text-md-tertiary font-mono">
-              {nearest.cardinal}
-            </div>
-          )}
-        </div>
-      )}
+        )}
 
-      {/* Active controls & telemetry chips */}
-      {(sensors.phase === 'locating' || sensors.phase === 'active') && (
-        <div className="w-full max-w-sm flex flex-col items-center gap-5">
-          {/* Empty radius state */}
-          {noTreesFound && (
-            <div className="w-full rounded-3xl border-2 border-dashed border-md-outline-variant/50 bg-md-surface-container/60 p-5 text-center flex flex-col items-center gap-3">
-              <p className="text-xs text-md-on-surface-variant leading-relaxed">
-                No trees detected within {String(displayedRadius)} m of this grid cell.
-              </p>
-              {searchRadius < EXPANDED_SEARCH_RADIUS_METERS ? (
+        {/* Active controls & telemetry chips */}
+        {(sensors.phase === 'locating' || sensors.phase === 'active') && (
+          <div className="w-full flex flex-col items-center gap-3.5">
+            {/* Empty radius state */}
+            {noTreesFound && (
+              <div className="w-full rounded-3xl border-2 border-dashed border-md-outline-variant/50 bg-md-surface-container/60 p-5 text-center flex flex-col items-center gap-3">
+                <p className="text-xs text-md-on-surface-variant leading-relaxed">
+                  No trees detected within {String(displayedRadius)} m of this grid cell.
+                </p>
+                {searchRadius < EXPANDED_SEARCH_RADIUS_METERS ? (
+                  <button
+                    type="button"
+                    onClick={handleExpandSearch}
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+                  >
+                    Expand search to 1.2 km
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleExpandSearch}
+                    className="min-h-[44px] px-5 py-2 rounded-full bg-md-secondary-container hover:bg-md-secondary-container-hover text-md-on-secondary-container text-sm font-semibold active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+                  >
+                    Search again
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Transient network/API error */}
+            {dataError && (
+              <div className="w-full rounded-3xl border border-md-error/25 bg-md-error/5 p-5 text-center flex flex-col items-center gap-3">
+                <p className="text-sm font-semibold text-md-on-surface">Lookup unavailable</p>
+                <p className="text-xs text-md-on-surface-variant leading-relaxed">{dataError}</p>
                 <button
                   type="button"
-                  onClick={handleExpandSearch}
-                  className="min-h-[44px] px-5 py-2 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+                  onClick={handleNewSearch}
+                  className="min-h-[44px] px-5 py-2 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
                 >
-                  Expand search to 1.2 km
+                  Retry search
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleExpandSearch}
-                  className="min-h-[44px] px-5 py-2 rounded-full bg-md-secondary-container hover:bg-md-secondary-container-hover text-md-on-secondary-container text-sm font-semibold active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
-                >
-                  Search again
-                </button>
-              )}
-            </div>
-          )}
+              </div>
+            )}
 
-          {/* Transient network/API error */}
-          {dataError && (
-            <div className="w-full rounded-3xl border border-md-error/25 bg-md-error/5 p-5 text-center flex flex-col items-center gap-3">
-              <p className="text-sm font-semibold text-md-on-surface">Lookup unavailable</p>
-              <p className="text-xs text-md-on-surface-variant leading-relaxed">{dataError}</p>
+            {/* Secondary circular controls */}
+            <div className="flex items-center justify-center gap-4">
               <button
                 type="button"
                 onClick={handleNewSearch}
-                className="min-h-[44px] px-5 py-2 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+                aria-label="New search"
+                title="New search"
+                className="w-12 h-12 rounded-full bg-md-surface-container-high hover:bg-md-surface-container-highest text-md-on-surface flex items-center justify-center shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
               >
-                Retry search
+                <RefreshCw
+                  className={`w-5 h-5 ${sensors.phase === 'locating' || isLoadingTrees ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleStopClick}
+                aria-label="Stop compass"
+                title="Stop compass"
+                className="w-12 h-12 rounded-full bg-md-surface-container-high hover:bg-md-surface-container-highest text-md-on-surface flex items-center justify-center shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+              >
+                <Square className="w-4 h-4 fill-current" aria-hidden="true" />
               </button>
             </div>
-          )}
 
-          {/* Secondary circular controls */}
-          <div className="flex items-center justify-center gap-4 pt-1">
+            {(sensors.position ||
+              sensors.isPaused ||
+              (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {sensors.position && (
+                  <span className="px-3 py-1.5 rounded-full bg-md-surface-container border border-md-outline-variant/20 text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
+                    GPS ±{String(sensors.position.accuracyMeters)} m
+                  </span>
+                )}
+
+                {sensors.isPaused && (
+                  <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                    Paused
+                  </span>
+                )}
+
+                {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
+                  <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                    {sensors.compassReason === 'ios-denied'
+                      ? 'North-up · Motion denied'
+                      : 'North-up · No compass'}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Actionable GPS error card */}
+        {sensors.phase === 'error' && errorCopy && (
+          <div className="w-full rounded-3xl border border-md-error/25 bg-md-error/5 p-6 text-center flex flex-col items-center gap-3">
+            <h2 className="text-base font-bold text-md-on-surface">{errorCopy.title}</h2>
+            <p className="text-xs text-md-on-surface-variant leading-relaxed">{errorCopy.detail}</p>
             <button
               type="button"
               onClick={handleNewSearch}
-              aria-label="New search"
-              title="New search"
-              className="w-12 h-12 rounded-full bg-md-surface-container-high hover:bg-md-surface-container-highest text-md-on-surface flex items-center justify-center shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+              className="mt-1 min-h-[48px] px-7 py-2.5 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold shadow-elevation-1 active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
             >
-              <RefreshCw
-                className={`w-5 h-5 ${sensors.phase === 'locating' || isLoadingTrees ? 'animate-spin motion-reduce:animate-none' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-
-            <button
-              type="button"
-              onClick={handleStopClick}
-              aria-label="Stop compass"
-              title="Stop compass"
-              className="w-12 h-12 rounded-full bg-md-surface-container-high hover:bg-md-surface-container-highest text-md-on-surface flex items-center justify-center shadow-xs active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
-            >
-              <Square className="w-4 h-4 fill-current" aria-hidden="true" />
+              Try again
             </button>
           </div>
+        )}
 
-          {(sensors.position ||
-            sensors.isPaused ||
-            (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {sensors.position && (
-                <span className="px-3 py-1.5 rounded-full bg-md-surface-container border border-md-outline-variant/20 text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
-                  GPS ±{String(sensors.position.accuracyMeters)} m
-                </span>
-              )}
-
-              {sensors.isPaused && (
-                <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                  Paused
-                </span>
-              )}
-
-              {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
-                <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                  {sensors.compassReason === 'ios-denied'
-                    ? 'North-up · Motion denied'
-                    : 'North-up · No compass'}
-                </span>
-              )}
-            </div>
-          )}
+        {/* Throttled screen-reader live region */}
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {announcement}
         </div>
-      )}
-
-      {/* Actionable GPS error card */}
-      {sensors.phase === 'error' && errorCopy && (
-        <div className="w-full max-w-sm rounded-3xl border border-md-error/25 bg-md-error/5 p-6 text-center flex flex-col items-center gap-3">
-          <h2 className="text-base font-bold text-md-on-surface">{errorCopy.title}</h2>
-          <p className="text-xs text-md-on-surface-variant leading-relaxed">{errorCopy.detail}</p>
-          <button
-            type="button"
-            onClick={handleNewSearch}
-            className="mt-1 min-h-[48px] px-7 py-2.5 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold shadow-elevation-1 active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
-          >
-            Try again
-          </button>
-        </div>
-      )}
-
-      {/* Throttled screen-reader live region */}
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {announcement}
       </div>
     </main>
   );
