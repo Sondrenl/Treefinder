@@ -54,6 +54,7 @@ export function useTreefinderSensors() {
 
   const activeRef = useRef(false);
   const activationSeqRef = useRef(0);
+  const geoWatchSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
   const smoothedHeadingRef = useRef<number | null>(null);
   const compassTimeoutRef = useRef<number | null>(null);
@@ -112,6 +113,7 @@ export function useTreefinderSensors() {
   }, [clearCompassTimer, handleOrientation]);
 
   const stopGeolocation = useCallback(() => {
+    geoWatchSeqRef.current += 1;
     if (
       watchIdRef.current !== null &&
       typeof navigator !== 'undefined' &&
@@ -168,8 +170,17 @@ export function useTreefinderSensors() {
     }
     if (watchIdRef.current !== null) return;
 
+    const seq = activationSeqRef.current;
+    const watchSeq = ++geoWatchSeqRef.current;
     watchIdRef.current = navigator.geolocation.watchPosition(
       (geoPos) => {
+        if (
+          !activeRef.current ||
+          seq !== activationSeqRef.current ||
+          watchSeq !== geoWatchSeqRef.current
+        ) {
+          return;
+        }
         const { latitude, longitude, accuracy } = geoPos.coords;
         const coords: Coords = { lat: latitude, lon: longitude };
         if (!isValidCoords(coords)) return;
@@ -183,6 +194,13 @@ export function useTreefinderSensors() {
         setPhase('active');
       },
       (geoErr) => {
+        if (
+          !activeRef.current ||
+          seq !== activationSeqRef.current ||
+          watchSeq !== geoWatchSeqRef.current
+        ) {
+          return;
+        }
         const mapped = mapGeoErrorCode(geoErr.code);
         setGpsError(mapped);
         setPhase('error');

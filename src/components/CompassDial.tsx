@@ -128,12 +128,16 @@ export const CompassDial: React.FC<CompassDialProps> = ({
   }, [prefersReducedMotion, targetDialDeg]);
 
   let centerMode: CenterMode = 'tree';
-  if (phase === 'locating' || (phase === 'active' && isLoadingTrees && !nearest)) {
+  if (phase === 'locating') {
     centerMode = 'radar';
-  } else if (phase === 'active' && nearest) {
-    centerMode = 'arrow';
-  } else if (phase === 'active' && !isLoadingTrees && (noTreesFound || (hasDataError && !nearest))) {
-    centerMode = 'empty';
+  } else if (phase === 'active') {
+    if (nearest) {
+      centerMode = 'arrow';
+    } else if (!isLoadingTrees && (noTreesFound || hasDataError)) {
+      centerMode = 'empty';
+    } else {
+      centerMode = 'radar';
+    }
   }
 
   // Only render the live green arrow when a true/absolute heading is driving it

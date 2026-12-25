@@ -12,6 +12,8 @@ import { findNearestTree, formatDistanceMeters, haversineDistanceMeters } from '
 import { snapToPrivacyGrid } from './geo/mercator.ts';
 import { type GpsErrorCode, useTreefinderSensors } from './sensors/useTreefinderSensors.ts';
 
+const MIN_MANUAL_RESEARCH_MS = 750;
+
 function getGpsErrorMessage(code: GpsErrorCode): { title: string; detail: string } {
   switch (code) {
     case 'denied':
@@ -56,6 +58,23 @@ export const App: React.FC = () => {
   const lookupGenRef = useRef(0);
   const lastAttemptKeyRef = useRef<string | null>(null);
   const forceRefreshNextRef = useRef(false);
+  const minSearchUntilRef = useRef(0);
+  const minSearchTimerRef = useRef<number | null>(null);
+
+  const clearMinSearchTimer = useCallback(() => {
+    if (minSearchTimerRef.current !== null) {
+      window.clearTimeout(minSearchTimerRef.current);
+      minSearchTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      lookupGenRef.current += 1;
+      clearMinSearchTimer();
+      clientRef.current?.abort();
+    };
+  }, [clearMinSearchTimer]);
 
   const lastAnnouncementRef = useRef<{ time: number; meters: number; cardinal: string }>({
     time: 0,
@@ -75,6 +94,7 @@ export const App: React.FC = () => {
       const cell = snapToPrivacyGrid(coords);
       lastAttemptKeyRef.current = `${cell.key}@${String(radius)}`;
 
+      clearMinSearchTimer();
       const gen = ++lookupGenRef.current;
       setIsLoadingTrees(true);
       setDataError(null);
@@ -84,11 +104,30 @@ export const App: React.FC = () => {
           radiusMeters: radius,
           forceRefresh: options.forceRefresh,
         });
-        if (gen === lookupGenRef.current && result) {
+        if (gen !== lookupGenRef.current) {
+          return;
+        }
+        if (!result) {
+          minSearchUntilRef.current = 0;
+          return;
+        }
+
+        const remainingMs = minSearchUntilRef.current - performance.now();
+        if (remainingMs > 0) {
+          await new Promise<void>((resolve) => {
+            minSearchTimerRef.current = window.setTimeout(() => {
+              minSearchTimerRef.current = null;
+              resolve();
+            }, Math.min(MIN_MANUAL_RESEARCH_MS, remainingMs));
+          });
+        }
+        if (gen === lookupGenRef.current) {
+          minSearchUntilRef.current = 0;
           setTreeData(result);
         }
       } catch (err) {
         if (gen === lookupGenRef.current) {
+          minSearchUntilRef.current = 0;
           setDataError(err instanceof Error ? err.message : 'Unable to reach tree data service.');
         }
       } finally {
@@ -97,7 +136,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [searchRadius]
+    [clearMinSearchTimer, searchRadius]
   );
 
   // Trigger lookup when GPS arrives, user enters a new cell/radius, or moves near
@@ -156,9 +195,15 @@ export const App: React.FC = () => {
   const startFreshSearch = (forceRefresh: boolean) => {
     // Call sensors.activate() directly inside the click handler with zero awaits
     // so iOS Safari preserves the user-gesture token for DeviceOrientationEvent.requestPermission()
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     lookupGenRef.current += 1;
     lastAttemptKeyRef.current = null;
     forceRefreshNextRef.current = forceRefresh;
+    clearMinSearchTimer();
+    minSearchUntilRef.current =
+      forceRefresh && !prefersReducedMotion ? performance.now() + MIN_MANUAL_RESEARCH_MS : 0;
     clientRef.current?.abort();
     setDataError(null);
     setTreeData(null);
@@ -181,6 +226,8 @@ export const App: React.FC = () => {
     lookupGenRef.current += 1;
     lastAttemptKeyRef.current = null;
     forceRefreshNextRef.current = false;
+    clearMinSearchTimer();
+    minSearchUntilRef.current = 0;
     clientRef.current?.abort();
     setTreeData(null);
     setDataError(null);
