@@ -381,7 +381,7 @@ export const App: React.FC = () => {
 
                     {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
                       <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                        Compass not available
+                        No compass sensor
                       </span>
                     )}
                   </div>
