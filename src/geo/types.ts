@@ -8,6 +8,11 @@ export interface MercatorPoint {
   y: number;
 }
 
+export interface QuadKeyTileRef {
+  quadKey: string;
+  mercatorXOffset: number;
+}
+
 export type CardinalDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
 
 export type TreeSource = 'chmv2' | 'osm';

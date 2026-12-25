@@ -1,4 +1,4 @@
-import { haversineDistanceMeters } from '../src/geo/geodesic.ts';
+import { haversineDistanceMeters, isValidCoords } from '../src/geo/geodesic.ts';
 import {
   groundMetersToMercatorMeters,
   mercatorMetersToGroundMeters,
@@ -7,6 +7,8 @@ import {
 } from '../src/geo/mercator.ts';
 import type { Coords, TreeCandidate } from '../src/geo/types.ts';
 
+const HALF_WORLD_MERCATOR = Math.PI * 6_378_137;
+const WORLD_MERCATOR = 2 * HALF_WORLD_MERCATOR;
 const MIN_CANOPY_HEIGHT_METERS = 3;
 const MIN_CLUSTER_PIXELS = 4;
 const NODATA_VALUE = 255;
@@ -290,4 +292,102 @@ export function extractCanopyTreesFromRaster(
       source: 'chmv2' as const,
     };
   });
+}
+
+function compareCandidatePriority(
+  a: { candidate: TreeCandidate; distanceMeters: number },
+  b: { candidate: TreeCandidate; distanceMeters: number }
+): number {
+  const hA = a.candidate.heightMeters ?? -1;
+  const hB = b.candidate.heightMeters ?? -1;
+  if (hA !== hB) return hB - hA;
+  if (a.distanceMeters !== b.distanceMeters) return a.distanceMeters - b.distanceMeters;
+  return a.candidate.id.localeCompare(b.candidate.id);
+}
+
+/**
+ * Merges, validates, deduplicates (10 m ground grid), and uniformly thins
+ * tree candidates around `searchCenter` with antimeridian-safe Mercator delta
+ * wrapping. Used both for stitching multi-quadkey CHMv2 seams and for thinning
+ * OSM Overpass fallback candidates so users near the privacy-cell edge are
+ * never starved.
+ */
+export function mergeAndThinTreeCandidates(
+  candidates: TreeCandidate[],
+  searchCenter: Coords,
+  maxRadiusMeters: number,
+  maxCandidates = MAX_CANDIDATES
+): TreeCandidate[] {
+  if (candidates.length === 0 || maxCandidates <= 0 || !Number.isFinite(maxRadiusMeters)) {
+    return [];
+  }
+
+  const centerMerc = wgs84ToMercator(searchCenter);
+  const gridMap = new Map<
+    string,
+    { candidate: TreeCandidate; distanceMeters: number; gx: number; gy: number }
+  >();
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    if (!candidate || !isValidCoords(candidate.coords)) continue;
+
+    const distanceMeters = haversineDistanceMeters(searchCenter, candidate.coords);
+    if (distanceMeters > maxRadiusMeters) continue;
+
+    const merc = wgs84ToMercator(candidate.coords);
+    let dxMerc = merc.x - centerMerc.x;
+    if (dxMerc > HALF_WORLD_MERCATOR) dxMerc -= WORLD_MERCATOR;
+    else if (dxMerc <= -HALF_WORLD_MERCATOR) dxMerc += WORLD_MERCATOR;
+    const dyMerc = merc.y - centerMerc.y;
+
+    const groundX = mercatorMetersToGroundMeters(dxMerc, searchCenter.lat);
+    const groundY = mercatorMetersToGroundMeters(dyMerc, searchCenter.lat);
+    const gx = Math.floor(groundX / BASE_DEDUP_CELL_METERS);
+    const gy = Math.floor(groundY / BASE_DEDUP_CELL_METERS);
+    const key = `${String(gx)},${String(gy)}`;
+
+    const existing = gridMap.get(key);
+    const item = { candidate, distanceMeters, gx, gy };
+    if (!existing || compareCandidatePriority(item, existing) < 0) {
+      gridMap.set(key, item);
+    }
+  }
+
+  let survivors = Array.from(gridMap.values());
+
+  if (survivors.length > maxCandidates) {
+    const baseEntries = survivors;
+    let stride = Math.ceil(Math.sqrt(baseEntries.length / maxCandidates));
+    while (survivors.length > maxCandidates) {
+      const coarseMap = new Map<
+        string,
+        { candidate: TreeCandidate; distanceMeters: number; gx: number; gy: number }
+      >();
+
+      for (let i = 0; i < baseEntries.length; i += 1) {
+        const item = baseEntries[i];
+        if (!item) continue;
+        const cx = Math.floor(item.gx / stride);
+        const cy = Math.floor(item.gy / stride);
+        const cKey = `${String(cx)},${String(cy)}`;
+
+        const prev = coarseMap.get(cKey);
+        if (!prev || compareCandidatePriority(item, prev) < 0) {
+          coarseMap.set(cKey, item);
+        }
+      }
+
+      survivors = Array.from(coarseMap.values());
+      if (survivors.length <= maxCandidates) break;
+      stride += 1;
+    }
+  }
+
+  survivors.sort((a, b) => {
+    if (a.distanceMeters !== b.distanceMeters) return a.distanceMeters - b.distanceMeters;
+    return a.candidate.id.localeCompare(b.candidate.id);
+  });
+
+  return survivors.slice(0, maxCandidates).map((item) => item.candidate);
 }

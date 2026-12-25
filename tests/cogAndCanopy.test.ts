@@ -1,8 +1,13 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { haversineDistanceMeters } from '../src/geo/geodesic.ts';
-import { wgs84ToMercator } from '../src/geo/mercator.ts';
-import { extractCanopyTreesFromRaster } from '../worker/canopySearch.ts';
+import {
+  coordsToQuadKeysInRadius,
+  groundMetersToMercatorMeters,
+  mercatorToWgs84,
+  wgs84ToMercator,
+} from '../src/geo/mercator.ts';
+import { extractCanopyTreesFromRaster, mergeAndThinTreeCandidates } from '../worker/canopySearch.ts';
 import { buildAllowedChmUrl, fetchChmTrees, parseCogMetadata } from '../worker/cogReader.ts';
 
 function buildValidGeoTiffCog(options: {
@@ -206,7 +211,18 @@ describe('COG Reader allowlist, parsing, and canopy extraction', () => {
   it('returns tileFound=false cleanly on 404 without throwing', async () => {
     const stubFetch: typeof fetch = async () => new Response('Not Found', { status: 404 });
     const result = await fetchChmTrees({ lat: 59.9139, lon: 10.7522 }, 500, stubFetch);
-    expect(result).toEqual({ candidates: [], tileFound: false, effectiveRadiusMeters: 0 });
+    expect(result).toEqual({
+      candidates: [],
+      tileFound: false,
+      effectiveRadiusMeters: 0,
+      stats: {
+        quadkeysQueried: 1,
+        quadkeysFound: 0,
+        headerCacheHits: 0,
+        headerCacheMisses: 1,
+        usedOverview: false,
+      },
+    });
   });
 
   it('rejects oversized Range responses and HTTP 200 on non-zero byte offsets', async () => {
@@ -826,5 +842,370 @@ describe('COG Reader allowlist, parsing, and canopy extraction', () => {
     expect(result.tileFound).toBe(true);
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]?.heightMeters).toBeGreaterThanOrEqual(16);
+  });
+
+  it('stitches adjacent Oslo zoom-10 quadkeys across seam to restore full effectiveRadiusMeters', async () => {
+    const center = { lat: 59.914436, lon: 10.894429 }; // ~224 m west of 1200213112 / 1200213113 seam
+    const seamLon = (543 / 1024) * 360 - 180;
+    const seamX = wgs84ToMercator({ lat: center.lat, lon: seamLon }).x;
+    const centerMerc = wgs84ToMercator(center);
+    const width = 512;
+    const height = 512;
+    const scale = 6; // 3072 m Mercator span (~1536 m ground at 60°N)
+    const tieY = centerMerc.y + (height / 2) * scale;
+
+    // West tile (1200213112): empty
+    const westCog = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: seamX - width * scale,
+      tieY,
+      pixels: new Uint8Array(width * height),
+    });
+
+    // East tile (1200213113): 2x2 canopy cluster just past the seam (~300 m east of center)
+    const eastPixels = new Uint8Array(width * height);
+    eastPixels[255 * width + 25] = 20;
+    eastPixels[255 * width + 26] = 21;
+    eastPixels[256 * width + 25] = 19;
+    eastPixels[256 * width + 26] = 20;
+    const eastCog = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: seamX,
+      tieY,
+      pixels: eastPixels,
+    });
+
+    const files = new Map<string, Uint8Array>([
+      ['1200213112', westCog],
+      ['1200213113', eastCog],
+    ]);
+
+    const stubFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const qkMatch = /\/([0-3]{10})\.tif$/.exec(url);
+      const bytes = qkMatch ? files.get(qkMatch[1] ?? '') : undefined;
+      if (!bytes) return new Response('Not Found', { status: 404 });
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      const start = match ? Number(match[1]) : 0;
+      const end = match ? Math.min(bytes.byteLength - 1, Number(match[2])) : bytes.byteLength - 1;
+      return new Response(bytes.slice(start, end + 1), { status: 206 });
+    };
+
+    const result = await fetchChmTrees(center, 600, stubFetch);
+    expect(result.tileFound).toBe(true);
+    expect(result.stats.quadkeysQueried).toBe(2);
+    expect(result.stats.quadkeysFound).toBe(2);
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]?.heightMeters).toBeGreaterThanOrEqual(19);
+    // Seam clipping (224 m) is eliminated
+    expect(result.effectiveRadiusMeters).toBeGreaterThanOrEqual(590);
+  });
+
+  it('computes honest inscribed-circle effectiveRadiusMeters for L-shaped 3-of-4 coastal 404 corner', async () => {
+    const cornerSeamLon = (543 / 1024) * 360 - 180;
+    const cornerMercY = Math.PI * 6_378_137 - (298 / 1024) * (2 * Math.PI * 6_378_137);
+    const cornerLat = mercatorToWgs84({ x: 0, y: cornerMercY }).lat;
+    const center = { lat: cornerLat + 0.001, lon: cornerSeamLon - 0.0015 }; // NW tile, ~84 m W & ~111 m N of corner
+    const centerMerc = wgs84ToMercator(center);
+    const cornerX = wgs84ToMercator({ lat: cornerLat, lon: cornerSeamLon }).x;
+    const refs = coordsToQuadKeysInRadius(center, 600, 10);
+    expect(refs).toHaveLength(4);
+
+    const width = 512;
+    const height = 512;
+    const scale = 6;
+    const files = new Map<string, Uint8Array>();
+
+    // Cover NW, NE, SW; omit SE (coastal 404) so the union is L-shaped
+    for (const ref of refs) {
+      const qk = ref.quadKey;
+      const lastDigit = qk[qk.length - 1];
+      if (lastDigit === '3') continue; // drop SE quadrant
+      const isEast = lastDigit === '1';
+      const isSouth = lastDigit === '2';
+      files.set(
+        qk,
+        buildValidGeoTiffCog({
+          width,
+          height,
+          scaleX: scale,
+          scaleY: scale,
+          tieX: isEast ? cornerX : cornerX - width * scale,
+          tieY: isSouth ? cornerMercY : cornerMercY + height * scale,
+          pixels: new Uint8Array(width * height),
+        })
+      );
+    }
+
+    const stubFetch: typeof fetch = async (input, init) => {
+      const qkMatch = /\/([0-3]{10})\.tif$/.exec(String(input));
+      const bytes = qkMatch ? files.get(qkMatch[1] ?? '') : undefined;
+      if (!bytes) return new Response('Not Found', { status: 404 });
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      const start = match ? Number(match[1]) : 0;
+      const end = match ? Math.min(bytes.byteLength - 1, Number(match[2])) : bytes.byteLength - 1;
+      return new Response(bytes.slice(start, end + 1), { status: 206 });
+    };
+
+    const result = await fetchChmTrees(center, 600, stubFetch);
+    expect(result.tileFound).toBe(true);
+    expect(result.stats.quadkeysQueried).toBe(4);
+    expect(result.stats.quadkeysFound).toBe(3);
+    // Exact distance from center to the missing SE corner must be much less than 600 m
+    const expectedMercDist = Math.hypot(cornerX - centerMerc.x, centerMerc.y - cornerMercY);
+    expect(result.effectiveRadiusMeters).toBeLessThan(200);
+    expect(result.effectiveRadiusMeters).toBeCloseTo(
+      expectedMercDist * Math.cos((center.lat * Math.PI) / 180),
+      -1
+    );
+  });
+
+  it('stitches across the antimeridian (±180°) using mercatorXOffset', async () => {
+    const center = { lat: 1, lon: 179.999 };
+    const seamX = Math.PI * 6_378_137; // +180° in Web Mercator
+    const refs = coordsToQuadKeysInRadius(center, 600, 10);
+    expect(refs).toHaveLength(2);
+    const westRef = refs[0]; // lon ~ +179.999, offset 0
+    const eastRef = refs[1]; // lon ~ -179.999, offset +worldSize
+    if (!westRef || !eastRef) throw new Error('Expected 2 antimeridian refs');
+
+    const width = 512;
+    const height = 512;
+    const scale = 4;
+    const centerMerc = wgs84ToMercator(center);
+    const tieY = centerMerc.y + (height / 2) * scale;
+
+    // West side of antimeridian: empty
+    const westCog = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: seamX - width * scale,
+      tieY,
+      pixels: new Uint8Array(width * height),
+    });
+
+    // East side (stored with negative tieX around -180°): tree cluster ~200 m east across ±180°
+    const eastPixels = new Uint8Array(width * height);
+    eastPixels[255 * width + 20] = 18;
+    eastPixels[255 * width + 21] = 19;
+    eastPixels[256 * width + 20] = 17;
+    eastPixels[256 * width + 21] = 18;
+    const eastCog = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: -seamX, // native -180° origin, shifted by mercatorXOffset=+worldSize
+      tieY,
+      pixels: eastPixels,
+    });
+
+    const files = new Map<string, Uint8Array>([
+      [westRef.quadKey, westCog],
+      [eastRef.quadKey, eastCog],
+    ]);
+
+    const stubFetch: typeof fetch = async (input, init) => {
+      const qkMatch = /\/([0-3]{10})\.tif$/.exec(String(input));
+      const bytes = qkMatch ? files.get(qkMatch[1] ?? '') : undefined;
+      if (!bytes) return new Response('Not Found', { status: 404 });
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      const start = match ? Number(match[1]) : 0;
+      const end = match ? Math.min(bytes.byteLength - 1, Number(match[2])) : bytes.byteLength - 1;
+      return new Response(bytes.slice(start, end + 1), { status: 206 });
+    };
+
+    const result = await fetchChmTrees(center, 600, stubFetch);
+    expect(result.tileFound).toBe(true);
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]?.coords.lon).toBeLessThan(-179.9);
+    expect(result.effectiveRadiusMeters).toBeGreaterThanOrEqual(590);
+  });
+
+  it('returns healthy neighbor candidates on partial error, but throws when 0 candidates and a neighbor failed', async () => {
+    const center = { lat: 59.914436, lon: 10.894429 };
+    const seamX = wgs84ToMercator({ lat: center.lat, lon: (543 / 1024) * 360 - 180 }).x;
+    const centerMerc = wgs84ToMercator(center);
+    const width = 512;
+    const height = 512;
+    const scale = 6;
+    const tieY = centerMerc.y + (height / 2) * scale;
+
+    const withTreePixels = new Uint8Array(width * height);
+    withTreePixels[255 * width + 450] = 22;
+    withTreePixels[255 * width + 451] = 22;
+    withTreePixels[256 * width + 450] = 22;
+    withTreePixels[256 * width + 451] = 22;
+
+    const withTreeCog = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: seamX - width * scale,
+      tieY,
+      pixels: withTreePixels,
+    });
+    const emptyCog = buildValidGeoTiffCog({
+      width,
+      height,
+      scaleX: scale,
+      scaleY: scale,
+      tieX: seamX - width * scale,
+      tieY,
+      pixels: new Uint8Array(width * height),
+    });
+
+    const makePartialErrorFetch = (westCog: Uint8Array): typeof fetch => async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('1200213113.tif')) {
+        return new Response('Upstream error', { status: 503 });
+      }
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      const start = match ? Number(match[1]) : 0;
+      const end = match ? Math.min(westCog.byteLength - 1, Number(match[2])) : westCog.byteLength - 1;
+      return new Response(westCog.slice(start, end + 1), { status: 206 });
+    };
+
+    const ok = await fetchChmTrees(center, 600, makePartialErrorFetch(withTreeCog));
+    expect(ok.candidates).toHaveLength(1);
+    expect(ok.effectiveRadiusMeters).toBeLessThan(300);
+
+    await expect(fetchChmTrees(center, 600, makePartialErrorFetch(emptyCog))).rejects.toThrow(
+      /HTTP 503/
+    );
+  });
+
+  it('enforces shared MAX_TOTAL_TILES_PER_REQUEST (12) across adjacent quadkeys', async () => {
+    const center = { lat: 59.914436, lon: 10.894429 };
+    const seamX = wgs84ToMercator({ lat: center.lat, lon: (543 / 1024) * 360 - 180 }).x;
+    const centerMerc = wgs84ToMercator(center);
+    const width = 64;
+    const height = 64;
+    const tileW = 16;
+    const tileH = 16;
+    const scale = 60; // 3840 m Mercator span
+    const tieY = centerMerc.y + (height / 2) * scale;
+
+    const buildTiledCog = (tieX: number) => {
+      const tileBuffers = Array.from({ length: 16 }, () => deflateSync(Buffer.alloc(tileW * tileH)));
+      const headerEnd = 1024;
+      const offsets: number[] = [];
+      const counts: number[] = [];
+      let cursor = headerEnd;
+      for (const buf of tileBuffers) {
+        offsets.push(cursor);
+        counts.push(buf.byteLength);
+        cursor += buf.byteLength + 5000; // force 1 Range request per tile
+      }
+      const out = new ArrayBuffer(cursor);
+      const view = new DataView(out);
+      const bytes = new Uint8Array(out);
+      view.setUint8(0, 0x49);
+      view.setUint8(1, 0x49);
+      view.setUint16(2, 42, true);
+      const ifdOff = 8;
+      const entries = 12;
+      const scaleOff = ifdOff + 2 + entries * 12 + 4;
+      const tieOff = scaleOff + 24;
+      const offArr = tieOff + 48;
+      const cntArr = offArr + 16 * 4;
+      view.setUint32(4, ifdOff, true);
+      let pos = ifdOff;
+      const write = (tag: number, type: number, count: number, value: number) => {
+        view.setUint16(pos, tag, true);
+        view.setUint16(pos + 2, type, true);
+        view.setUint32(pos + 4, count, true);
+        if (type === 3 && count === 1) view.setUint16(pos + 8, value, true);
+        else view.setUint32(pos + 8, value, true);
+        pos += 12;
+      };
+      view.setUint16(pos, entries, true);
+      pos += 2;
+      write(256, 3, 1, width);
+      write(257, 3, 1, height);
+      write(258, 3, 1, 8);
+      write(259, 3, 1, 8);
+      write(277, 3, 1, 1);
+      write(317, 3, 1, 1);
+      write(322, 3, 1, tileW);
+      write(323, 3, 1, tileH);
+      write(324, 4, 16, offArr);
+      write(325, 4, 16, cntArr);
+      write(33550, 12, 3, scaleOff);
+      write(33922, 12, 6, tieOff);
+      view.setUint32(pos, 0, true);
+      view.setFloat64(scaleOff, scale, true);
+      view.setFloat64(scaleOff + 8, scale, true);
+      view.setFloat64(tieOff + 24, tieX, true);
+      view.setFloat64(tieOff + 32, tieY, true);
+      for (let i = 0; i < 16; i += 1) {
+        view.setUint32(offArr + i * 4, offsets[i] ?? 0, true);
+        view.setUint32(cntArr + i * 4, counts[i] ?? 0, true);
+        const buf = tileBuffers[i];
+        if (buf) bytes.set(buf, offsets[i] ?? 0);
+      }
+      return bytes;
+    };
+
+    const files = new Map<string, Uint8Array>([
+      ['1200213112', buildTiledCog(seamX - width * scale)],
+      ['1200213113', buildTiledCog(seamX)],
+    ]);
+
+    let tileRequests = 0;
+    const stubFetch: typeof fetch = async (input, init) => {
+      const qkMatch = /\/([0-3]{10})\.tif$/.exec(String(input));
+      const bytes = qkMatch ? files.get(qkMatch[1] ?? '') : undefined;
+      if (!bytes) return new Response('Not Found', { status: 404 });
+      const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+      if (!rangeHeader.startsWith('bytes=0-')) tileRequests += 1;
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      const start = match ? Number(match[1]) : 0;
+      const end = match ? Math.min(bytes.byteLength - 1, Number(match[2])) : bytes.byteLength - 1;
+      return new Response(bytes.slice(start, end + 1), { status: 206 });
+    };
+
+    const result = await fetchChmTrees(center, 1200, stubFetch);
+    expect(result.tileFound).toBe(true);
+    expect(tileRequests).toBeLessThanOrEqual(12);
+  });
+
+  it('merges and uniformly thins dense candidates across seams and the antimeridian', () => {
+    const center = { lat: 0, lon: 179.999 };
+    const centerMerc = wgs84ToMercator(center);
+    const radiusMeters = 400;
+    const mercRadius = groundMetersToMercatorMeters(radiusMeters, center.lat);
+    const candidates = [];
+
+    for (let y = -mercRadius * 0.8; y <= mercRadius * 0.8; y += 18) {
+      for (let x = -mercRadius * 0.8; x <= mercRadius * 0.8; x += 18) {
+        const coords = mercatorToWgs84({ x: centerMerc.x + x, y: centerMerc.y + y });
+        candidates.push({
+          id: `t:${String(Math.round(x))},${String(Math.round(y))}`,
+          coords,
+          heightMeters: 10 + (Math.abs(Math.round(x + y)) % 15),
+          source: 'chmv2' as const,
+        });
+      }
+    }
+
+    const thinned = mergeAndThinTreeCandidates(candidates, center, radiusMeters, 250);
+    expect(thinned.length).toBeGreaterThan(80);
+    expect(thinned.length).toBeLessThanOrEqual(250);
+    const maxDist = Math.max(...thinned.map((c) => haversineDistanceMeters(center, c.coords)));
+    expect(maxDist).toBeGreaterThan(300);
   });
 });

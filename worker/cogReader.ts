@@ -1,11 +1,11 @@
 import {
-  coordsToQuadKey,
+  coordsToQuadKeysInRadius,
   groundMetersToMercatorMeters,
   mercatorMetersToGroundMeters,
   wgs84ToMercator,
 } from '../src/geo/mercator.ts';
-import type { Coords, TreeCandidate } from '../src/geo/types.ts';
-import { extractCanopyTreesFromRaster } from './canopySearch.ts';
+import type { Coords, QuadKeyTileRef, TreeCandidate } from '../src/geo/types.ts';
+import { extractCanopyTreesFromRaster, mergeAndThinTreeCandidates } from './canopySearch.ts';
 
 const CHMV2_HOST = 'dataforgood-fb-data.s3.amazonaws.com';
 const CHMV2_BASE_PATH = '/forests/v2/global/dinov3_global_chm_v2_ml3/chm/';
@@ -15,9 +15,11 @@ const MAX_HEADER_BYTES = 131_072;
 const MAX_COMPRESSED_TILE_BYTES = 524_288;
 const MAX_COALESCED_RANGE_BYTES = 1_048_576;
 const MAX_RANGE_GAP_BYTES = 4_096;
-const MAX_TILES_PER_REQUEST = 9;
+const MAX_TILES_PER_QUADKEY = 9;
+const MAX_TOTAL_TILES_PER_REQUEST = 12;
 const MAX_RASTER_DIM = 1024;
 const MAX_IFD_LEVELS = 16;
+const MAX_MERGED_CANDIDATES = 500;
 const UPSTREAM_TIMEOUT_MS = 9_000;
 const HEADER_CACHE_TTL_SECONDS = 604_800;
 
@@ -45,10 +47,19 @@ interface CogLevel extends CogMetadata {
   isOverview: boolean;
 }
 
+interface ChmFetchStats {
+  quadkeysQueried: number;
+  quadkeysFound: number;
+  headerCacheHits: number;
+  headerCacheMisses: number;
+  usedOverview: boolean;
+}
+
 export interface ChmFetchResult {
   candidates: TreeCandidate[];
   tileFound: boolean;
   effectiveRadiusMeters: number;
+  stats: ChmFetchStats;
 }
 
 export interface ChmHeaderCacheOptions {
@@ -669,12 +680,18 @@ function clampCenteredWindow(
   return { origin, size: Math.min(maxDim, limit) };
 }
 
+interface HeaderLoadResult {
+  status: number;
+  buffer: ArrayBuffer;
+  headerCacheHit: boolean;
+}
+
 async function loadCogHeaderBuffer(
   quadKey: string,
   url: string,
   fetchImpl: typeof fetch,
   cacheOptions?: ChmHeaderCacheOptions
-): Promise<{ status: number; buffer: ArrayBuffer }> {
+): Promise<HeaderLoadResult> {
   const edgeCache = cacheOptions?.edgeCache ?? null;
   const headerCacheKey = edgeCache
     ? new Request(`https://treefinder-cog-cache.internal/chmv2/header/v1/${quadKey}`, {
@@ -687,14 +704,14 @@ async function loadCogHeaderBuffer(
     if (cachedHeader) {
       const cachedBuf = await cachedHeader.arrayBuffer();
       if (cachedBuf.byteLength >= 8) {
-        return { status: 200, buffer: cachedBuf };
+        return { status: 200, buffer: cachedBuf, headerCacheHit: true };
       }
     }
   }
 
   let headerResult = await fetchRangeBytes(url, 0, INITIAL_HEADER_BYTES - 1, fetchImpl);
   if (headerResult.status === 404) {
-    return headerResult;
+    return { ...headerResult, headerCacheHit: false };
   }
 
   const requiredBytes = getRequiredHeaderLength(headerResult.buffer);
@@ -704,7 +721,7 @@ async function loadCogHeaderBuffer(
   if (requiredBytes > headerResult.buffer.byteLength) {
     headerResult = await fetchRangeBytes(url, 0, requiredBytes - 1, fetchImpl);
     if (headerResult.status === 404) {
-      return headerResult;
+      return { ...headerResult, headerCacheHit: false };
     }
   }
 
@@ -731,33 +748,160 @@ async function loadCogHeaderBuffer(
     }
   }
 
-  return headerResult;
+  return { ...headerResult, headerCacheHit: false };
 }
 
-export async function fetchChmTrees(
-  center: Coords,
-  radiusMeters: number,
-  fetchImpl: typeof fetch = fetch,
-  cacheOptions?: ChmHeaderCacheOptions
-): Promise<ChmFetchResult> {
-  const clampedRadius = Math.max(100, Math.min(1500, radiusMeters));
-  const quadKey = coordsToQuadKey(center, 10);
-  const url = buildAllowedChmUrl(quadKey);
+interface MercatorRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
 
-  const headerResult = await loadCogHeaderBuffer(quadKey, url, fetchImpl, cacheOptions);
-  if (headerResult.status === 404) {
-    return { candidates: [], tileFound: false, effectiveRadiusMeters: 0 };
+function pointToRectMinDistSq(px: number, py: number, rect: MercatorRect): number {
+  const dx = px < rect.minX ? rect.minX - px : px > rect.maxX ? px - rect.maxX : 0;
+  const dy = py < rect.minY ? rect.minY - py : py > rect.maxY ? py - rect.maxY : 0;
+  return dx * dx + dy * dy;
+}
+
+function sortUniqueCoords(values: number[]): number[] {
+  const sorted = [...values].sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (const v of sorted) {
+    const prev = unique[unique.length - 1];
+    if (prev === undefined || v - prev > 1e-6) {
+      unique.push(v);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Computes the exact maximum radius of a Mercator circle centered at
+ * `centerMerc` (capped at `mercRadius`) that lies completely within the union
+ * of `rects`. Partitions `[centerMerc ± mercRadius]` by the rectangle edges
+ * (at most 9×9 cells for <=4 quadkeys) so L-shaped coastal 3-of-4 corners
+ * never over-report coverage. Bridges <= `seamToleranceMerc` interior slits
+ * caused by sub-pixel tiepoint rounding between touching loaded quadkeys
+ * without inflating outer edges.
+ */
+function computeUnionInscribedRadiusMerc(
+  centerMerc: { x: number; y: number },
+  mercRadius: number,
+  rects: MercatorRect[],
+  seamToleranceMerc: number
+): number {
+  if (rects.length === 0 || mercRadius <= 0) return 0;
+
+  const boxMinX = centerMerc.x - mercRadius;
+  const boxMaxX = centerMerc.x + mercRadius;
+  const boxMinY = centerMerc.y - mercRadius;
+  const boxMaxY = centerMerc.y + mercRadius;
+
+  const clipped: MercatorRect[] = [];
+  for (const r of rects) {
+    const minX = Math.max(boxMinX, r.minX);
+    const maxX = Math.min(boxMaxX, r.maxX);
+    const minY = Math.max(boxMinY, r.minY);
+    const maxY = Math.min(boxMaxY, r.maxY);
+    if (maxX > minX && maxY > minY) {
+      clipped.push({ minX, maxX, minY, maxY });
+    }
+  }
+  if (clipped.length === 0) return 0;
+
+  const rawXs: number[] = [boxMinX, boxMaxX];
+  const rawYs: number[] = [boxMinY, boxMaxY];
+  for (const r of clipped) {
+    rawXs.push(r.minX, r.maxX);
+    rawYs.push(r.minY, r.maxY);
+  }
+  const xs = sortUniqueCoords(rawXs);
+  const ys = sortUniqueCoords(rawYs);
+
+  let minUncoveredDistSq = mercRadius * mercRadius;
+
+  for (let yi = 0; yi < ys.length - 1; yi += 1) {
+    const y0 = ys[yi] ?? 0;
+    const y1 = ys[yi + 1] ?? 0;
+    const cellH = y1 - y0;
+    if (cellH <= 0) continue;
+    const midY = (y0 + y1) / 2;
+
+    for (let xi = 0; xi < xs.length - 1; xi += 1) {
+      const x0 = xs[xi] ?? 0;
+      const x1 = xs[xi + 1] ?? 0;
+      const cellW = x1 - x0;
+      if (cellW <= 0) continue;
+      const midX = (x0 + x1) / 2;
+
+      const cellRect: MercatorRect = { minX: x0, maxX: x1, minY: y0, maxY: y1 };
+      const distSq = pointToRectMinDistSq(centerMerc.x, centerMerc.y, cellRect);
+      if (distSq >= minUncoveredDistSq) continue;
+
+      let covered = false;
+      for (const r of clipped) {
+        if (midX >= r.minX && midX <= r.maxX && midY >= r.minY && midY <= r.maxY) {
+          covered = true;
+          break;
+        }
+      }
+      if (covered) continue;
+
+      // Bridge sub-pixel rounding slits strictly between two touching loaded rects.
+      if (seamToleranceMerc > 0 && cellW <= seamToleranceMerc) {
+        const hasLeft = clipped.some(
+          (r) => Math.abs(r.maxX - x0) <= 1e-4 && midY >= r.minY && midY <= r.maxY
+        );
+        const hasRight = clipped.some(
+          (r) => Math.abs(r.minX - x1) <= 1e-4 && midY >= r.minY && midY <= r.maxY
+        );
+        if (hasLeft && hasRight) continue;
+      }
+      if (seamToleranceMerc > 0 && cellH <= seamToleranceMerc) {
+        const hasBottom = clipped.some(
+          (r) => Math.abs(r.maxY - y0) <= 1e-4 && midX >= r.minX && midX <= r.maxX
+        );
+        const hasTop = clipped.some(
+          (r) => Math.abs(r.minY - y1) <= 1e-4 && midX >= r.minX && midX <= r.maxX
+        );
+        if (hasBottom && hasTop) continue;
+      }
+
+      minUncoveredDistSq = distSq;
+    }
   }
 
-  const levels = parseCogLevels(headerResult.buffer);
-  const centerMerc = wgs84ToMercator(center);
-  const mercRadius = groundMetersToMercatorMeters(clampedRadius, center.lat);
-  const level = selectCogLevel(levels, mercRadius);
+  return Math.sqrt(Math.max(0, minUncoveredDistSq));
+}
 
-  const worldColFloat = (centerMerc.x - level.tieX) / level.scaleX + level.tieI;
-  const worldRowFloat = (level.tieY - centerMerc.y) / level.scaleY + level.tieJ;
-  const colRadius = Math.ceil(mercRadius / level.scaleX);
-  const rowRadius = Math.ceil(mercRadius / level.scaleY);
+interface LoadedQuadKey {
+  ref: QuadKeyTileRef;
+  url: string;
+  level: CogLevel;
+  effectiveTieX: number;
+  worldColFloat: number;
+  worldRowFloat: number;
+}
+
+interface PlannedWindow {
+  loaded: LoadedQuadKey;
+  rawOriginCol: number;
+  rawWidth: number;
+  rawOriginRow: number;
+  rawHeight: number;
+  startTileX: number;
+  endTileX: number;
+  startTileY: number;
+  endTileY: number;
+  tileCount: number;
+  selectedTiles: SelectedTile[];
+}
+
+function buildPlannedWindow(loaded: LoadedQuadKey, planMercRadius: number): PlannedWindow | null {
+  const { level, worldColFloat, worldRowFloat } = loaded;
+  const colRadius = Math.ceil(planMercRadius / level.scaleX);
+  const rowRadius = Math.ceil(planMercRadius / level.scaleY);
 
   const rawMinCol = Math.floor(worldColFloat - colRadius);
   const rawMaxCol = Math.ceil(worldColFloat + colRadius);
@@ -765,46 +909,52 @@ export async function fetchChmTrees(
   const rawMaxRow = Math.ceil(worldRowFloat + rowRadius);
 
   if (rawMaxCol < 0 || rawMinCol >= level.width || rawMaxRow < 0 || rawMinRow >= level.height) {
-    return { candidates: [], tileFound: true, effectiveRadiusMeters: 0 };
+    return null;
   }
 
-  // Tight non-tile-aligned window cropping centered on the cell center so
-  // users near tile seams get the full search radius instead of tile-clipped windows.
   const winX = clampCenteredWindow(rawMinCol, rawMaxCol, worldColFloat, MAX_RASTER_DIM, level.width);
   const winY = clampCenteredWindow(rawMinRow, rawMaxRow, worldRowFloat, MAX_RASTER_DIM, level.height);
-  let rawOriginCol = winX.origin;
-  let rawWidth = winX.size;
-  let rawOriginRow = winY.origin;
-  let rawHeight = winY.size;
 
-  const tileSpan = () => {
-    const startTileX = Math.floor(rawOriginCol / level.tileWidth);
-    const endTileX = Math.floor((rawOriginCol + rawWidth - 1) / level.tileWidth);
-    const startTileY = Math.floor(rawOriginRow / level.tileHeight);
-    const endTileY = Math.floor((rawOriginRow + rawHeight - 1) / level.tileHeight);
-    return {
-      startTileX,
-      endTileX,
-      startTileY,
-      endTileY,
-      count: (endTileX - startTileX + 1) * (endTileY - startTileY + 1),
-    };
+  const startTileX = Math.floor(winX.origin / level.tileWidth);
+  const endTileX = Math.floor((winX.origin + winX.size - 1) / level.tileWidth);
+  const startTileY = Math.floor(winY.origin / level.tileHeight);
+  const endTileY = Math.floor((winY.origin + winY.size - 1) / level.tileHeight);
+  const tileCount = (endTileX - startTileX + 1) * (endTileY - startTileY + 1);
+
+  return {
+    loaded,
+    rawOriginCol: winX.origin,
+    rawWidth: winX.size,
+    rawOriginRow: winY.origin,
+    rawHeight: winY.size,
+    startTileX,
+    endTileX,
+    startTileY,
+    endTileY,
+    tileCount,
+    selectedTiles: [],
   };
+}
 
-  let span = tileSpan();
-  while (span.count > MAX_TILES_PER_REQUEST && (rawWidth > 1 || rawHeight > 1)) {
-    const nextW = Math.max(1, Math.floor(rawWidth * 0.85));
-    const nextH = Math.max(1, Math.floor(rawHeight * 0.85));
-    rawOriginCol = Math.max(0, Math.min(level.width - nextW, Math.floor(worldColFloat - nextW / 2)));
-    rawOriginRow = Math.max(0, Math.min(level.height - nextH, Math.floor(worldRowFloat - nextH / 2)));
-    rawWidth = nextW;
-    rawHeight = nextH;
-    span = tileSpan();
+function pickPreferredError(errors: unknown[]): Error {
+  let firstError: Error | null = null;
+  for (const err of errors) {
+    const normalized = err instanceof Error ? err : new Error(String(err));
+    if (normalized.name === 'TimeoutError') {
+      return normalized;
+    }
+    if (!firstError) {
+      firstError = normalized;
+    }
   }
+  return firstError ?? new Error('CHMv2 lookup failed');
+}
 
+function collectSelectedTiles(plan: PlannedWindow): SelectedTile[] {
+  const { level } = plan.loaded;
   const selectedTiles: SelectedTile[] = [];
-  for (let ty = span.startTileY; ty <= span.endTileY; ty += 1) {
-    for (let tx = span.startTileX; tx <= span.endTileX; tx += 1) {
+  for (let ty = plan.startTileY; ty <= plan.endTileY; ty += 1) {
+    for (let tx = plan.startTileX; tx <= plan.endTileX; tx += 1) {
       const tileIndex = ty * level.tilesAcross + tx;
       const byteOffset = level.tileOffsets[tileIndex] ?? 0;
       const byteCount = level.tileByteCounts[tileIndex] ?? 0;
@@ -815,19 +965,18 @@ export async function fetchChmTrees(
       selectedTiles.push({ tx, ty, byteOffset, byteCount });
     }
   }
+  return selectedTiles;
+}
 
-  // Honest effective radius guaranteed within the tight cropped window
-  const leftDistMerc = Math.max(0, (worldColFloat - rawOriginCol) * level.scaleX);
-  const rightDistMerc = Math.max(0, (rawOriginCol + rawWidth - worldColFloat) * level.scaleX);
-  const topDistMerc = Math.max(0, (worldRowFloat - rawOriginRow) * level.scaleY);
-  const bottomDistMerc = Math.max(0, (rawOriginRow + rawHeight - worldRowFloat) * level.scaleY);
-  const minWindowHalfMerc = Math.min(leftDistMerc, rightDistMerc, topDistMerc, bottomDistMerc);
-  const effectiveRadiusMeters = Math.round(
-    Math.min(clampedRadius, Math.max(0, mercatorMetersToGroundMeters(minWindowHalfMerc, center.lat)))
-  );
-
-  const merged = new Uint8Array(rawWidth * rawHeight);
-  const rangeRuns = coalesceTileRanges(selectedTiles);
+async function fetchAndExtractQuadKeyWindow(
+  plan: PlannedWindow,
+  center: Coords,
+  clampedRadius: number,
+  fetchImpl: typeof fetch
+): Promise<{ candidates: TreeCandidate[]; rect: MercatorRect; scale: number }> {
+  const { level, effectiveTieX, url } = plan.loaded;
+  const merged = new Uint8Array(plan.rawWidth * plan.rawHeight);
+  const rangeRuns = coalesceTileRanges(plan.selectedTiles);
 
   await Promise.all(
     rangeRuns.map(async (run) => {
@@ -853,10 +1002,10 @@ export async function fetchChmTrees(
 
           const tileOriginX = tile.tx * level.tileWidth;
           const tileOriginY = tile.ty * level.tileHeight;
-          const overlapMinX = Math.max(rawOriginCol, tileOriginX);
-          const overlapMaxX = Math.min(rawOriginCol + rawWidth, tileOriginX + level.tileWidth);
-          const overlapMinY = Math.max(rawOriginRow, tileOriginY);
-          const overlapMaxY = Math.min(rawOriginRow + rawHeight, tileOriginY + level.tileHeight);
+          const overlapMinX = Math.max(plan.rawOriginCol, tileOriginX);
+          const overlapMaxX = Math.min(plan.rawOriginCol + plan.rawWidth, tileOriginX + level.tileWidth);
+          const overlapMinY = Math.max(plan.rawOriginRow, tileOriginY);
+          const overlapMaxY = Math.min(plan.rawOriginRow + plan.rawHeight, tileOriginY + level.tileHeight);
 
           const copyW = overlapMaxX - overlapMinX;
           const copyH = overlapMaxY - overlapMinY;
@@ -864,12 +1013,12 @@ export async function fetchChmTrees(
 
           const srcStartX = overlapMinX - tileOriginX;
           const srcStartY = overlapMinY - tileOriginY;
-          const dstStartX = overlapMinX - rawOriginCol;
-          const dstStartY = overlapMinY - rawOriginRow;
+          const dstStartX = overlapMinX - plan.rawOriginCol;
+          const dstStartY = overlapMinY - plan.rawOriginRow;
 
           for (let r = 0; r < copyH; r += 1) {
             const srcStart = (srcStartY + r) * level.tileWidth + srcStartX;
-            const dstStart = (dstStartY + r) * rawWidth + dstStartX;
+            const dstStart = (dstStartY + r) * plan.rawWidth + dstStartX;
             merged.set(decoded.subarray(srcStart, srcStart + copyW), dstStart);
           }
         })
@@ -877,13 +1026,13 @@ export async function fetchChmTrees(
     })
   );
 
-  const originMercatorX = level.tieX + (rawOriginCol - level.tieI) * level.scaleX;
-  const originMercatorY = level.tieY - (rawOriginRow - level.tieJ) * level.scaleY;
+  const originMercatorX = effectiveTieX + (plan.rawOriginCol - level.tieI) * level.scaleX;
+  const originMercatorY = level.tieY - (plan.rawOriginRow - level.tieJ) * level.scaleY;
 
   const candidates = extractCanopyTreesFromRaster(
     merged,
-    rawWidth,
-    rawHeight,
+    plan.rawWidth,
+    plan.rawHeight,
     originMercatorX,
     originMercatorY,
     level.scaleX,
@@ -893,9 +1042,200 @@ export async function fetchChmTrees(
     { minClusterPixels: level.isOverview ? 2 : 4 }
   );
 
+  const rect: MercatorRect = {
+    minX: originMercatorX,
+    maxX: originMercatorX + plan.rawWidth * level.scaleX,
+    minY: originMercatorY - plan.rawHeight * level.scaleY,
+    maxY: originMercatorY,
+  };
+
+  return { candidates, rect, scale: Math.max(level.scaleX, level.scaleY) };
+}
+
+export async function fetchChmTrees(
+  center: Coords,
+  radiusMeters: number,
+  fetchImpl: typeof fetch = fetch,
+  cacheOptions?: ChmHeaderCacheOptions
+): Promise<ChmFetchResult> {
+  const clampedRadius = Math.max(100, Math.min(1500, radiusMeters));
+  const quadKeyRefs = coordsToQuadKeysInRadius(center, clampedRadius, 10);
+  const validatedRefs = quadKeyRefs.map((ref) => ({
+    ref,
+    url: buildAllowedChmUrl(ref.quadKey),
+  }));
+
+  const stats: ChmFetchStats = {
+    quadkeysQueried: validatedRefs.length,
+    quadkeysFound: 0,
+    headerCacheHits: 0,
+    headerCacheMisses: 0,
+    usedOverview: false,
+  };
+
+  const centerMerc = wgs84ToMercator(center);
+  const mercRadius = groundMetersToMercatorMeters(clampedRadius, center.lat);
+
+  const headerOutcomes = await Promise.allSettled(
+    validatedRefs.map(({ ref, url }) =>
+      loadCogHeaderBuffer(ref.quadKey, url, fetchImpl, cacheOptions)
+    )
+  );
+
+  const loadedQuadKeys: LoadedQuadKey[] = [];
+  const errors: unknown[] = [];
+
+  for (let i = 0; i < headerOutcomes.length; i += 1) {
+    const outcome = headerOutcomes[i];
+    const target = validatedRefs[i];
+    if (!outcome || !target) continue;
+
+    if (outcome.status === 'rejected') {
+      errors.push(outcome.reason);
+      continue;
+    }
+
+    if (outcome.value.headerCacheHit) {
+      stats.headerCacheHits += 1;
+    } else {
+      stats.headerCacheMisses += 1;
+    }
+
+    if (outcome.value.status === 404) {
+      continue;
+    }
+
+    try {
+      const levels = parseCogLevels(outcome.value.buffer);
+      const level = selectCogLevel(levels, mercRadius);
+      const effectiveTieX = level.tieX + target.ref.mercatorXOffset;
+      const worldColFloat = (centerMerc.x - effectiveTieX) / level.scaleX + level.tieI;
+      const worldRowFloat = (level.tieY - centerMerc.y) / level.scaleY + level.tieJ;
+      if (level.isOverview) {
+        stats.usedOverview = true;
+      }
+      loadedQuadKeys.push({
+        ref: target.ref,
+        url: target.url,
+        level,
+        effectiveTieX,
+        worldColFloat,
+        worldRowFloat,
+      });
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+
+  stats.quadkeysFound = loadedQuadKeys.length;
+
+  if (loadedQuadKeys.length === 0) {
+    if (errors.length > 0) {
+      throw pickPreferredError(errors);
+    }
+    return { candidates: [], tileFound: false, effectiveRadiusMeters: 0, stats };
+  }
+
+  // Shrink a single shared Mercator radius across all overlapping quadkeys so
+  // seam edges stay aligned while enforcing both per-quadkey (9) and total (12) tile caps.
+  let planMercRadius = mercRadius;
+  let activePlans: PlannedWindow[] = [];
+
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const candidatePlans: PlannedWindow[] = [];
+    let totalTiles = 0;
+    let exceedsPerQuadkey = false;
+
+    for (const loaded of loadedQuadKeys) {
+      const plan = buildPlannedWindow(loaded, planMercRadius);
+      if (!plan) continue;
+      candidatePlans.push(plan);
+      totalTiles += plan.tileCount;
+      if (plan.tileCount > MAX_TILES_PER_QUADKEY) {
+        exceedsPerQuadkey = true;
+      }
+    }
+
+    activePlans = candidatePlans;
+    if (!exceedsPerQuadkey && totalTiles <= MAX_TOTAL_TILES_PER_REQUEST) {
+      break;
+    }
+    planMercRadius *= 0.85;
+  }
+
+  if (activePlans.length === 0) {
+    if (errors.length > 0) {
+      throw pickPreferredError(errors);
+    }
+    return { candidates: [], tileFound: true, effectiveRadiusMeters: 0, stats };
+  }
+
+  for (const plan of activePlans) {
+    try {
+      plan.selectedTiles = collectSelectedTiles(plan);
+    } catch (err) {
+      errors.push(err);
+      plan.selectedTiles = [];
+    }
+  }
+
+  const fetchOutcomes = await Promise.allSettled(
+    activePlans.map((plan) => fetchAndExtractQuadKeyWindow(plan, center, clampedRadius, fetchImpl))
+  );
+
+  const succeeded: Array<{ candidates: TreeCandidate[]; rect: MercatorRect; scale: number }> = [];
+  for (const outcome of fetchOutcomes) {
+    if (outcome.status === 'rejected') {
+      errors.push(outcome.reason);
+      continue;
+    }
+    succeeded.push(outcome.value);
+  }
+
+  if (succeeded.length === 0) {
+    if (errors.length > 0) {
+      throw pickPreferredError(errors);
+    }
+    return { candidates: [], tileFound: true, effectiveRadiusMeters: 0, stats };
+  }
+
+  let candidates: TreeCandidate[];
+  if (succeeded.length === 1) {
+    candidates = succeeded[0]?.candidates ?? [];
+  } else {
+    const mergedCandidates: TreeCandidate[] = [];
+    for (const item of succeeded) {
+      for (const candidate of item.candidates) {
+        mergedCandidates.push(candidate);
+      }
+    }
+    candidates = mergeAndThinTreeCandidates(
+      mergedCandidates,
+      center,
+      clampedRadius,
+      MAX_MERGED_CANDIDATES
+    );
+  }
+
+  if (candidates.length === 0 && errors.length > 0) {
+    throw pickPreferredError(errors);
+  }
+
+  const maxScale = succeeded.reduce((acc, s) => Math.max(acc, s.scale), 0);
+  const coveredRadiusMerc = computeUnionInscribedRadiusMerc(
+    centerMerc,
+    mercRadius,
+    succeeded.map((s) => s.rect),
+    succeeded.length > 1 ? maxScale : 0
+  );
+  const effectiveRadiusMeters = Math.round(
+    Math.min(clampedRadius, Math.max(0, mercatorMetersToGroundMeters(coveredRadiusMerc, center.lat)))
+  );
+
   return {
     candidates,
     tileFound: true,
     effectiveRadiusMeters: Math.max(effectiveRadiusMeters, candidates.length > 0 ? 100 : 0),
+    stats,
   };
 }
