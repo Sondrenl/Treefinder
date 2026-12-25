@@ -1,5 +1,6 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import logoArrowUrl from '../assets/logo-arrow.webp';
 import logoTreeUrl from '../assets/logo-tree.webp';
 import { advanceContinuousRotation, computeRelativeArrowAngle } from '../geo/angles.ts';
 import { formatDistanceMeters } from '../geo/geodesic.ts';
@@ -34,9 +35,6 @@ const CARDINAL_LABELS = [
 ] as const;
 
 const FOREST_DARK = 'var(--color-md-primary)';
-const FOREST_LEAF = 'var(--color-logo-leaf)';
-const BARK_DARK = 'var(--color-md-tertiary)';
-const BARK_LIGHT = '#B08D6A';
 
 const RADAR_RING_DELAYS = ['0s'] as const;
 const STATIC_RADAR_RINGS = [
@@ -236,9 +234,9 @@ export const CompassDial: React.FC<CompassDialProps> = ({
   }
 
   // Only render the live green arrow when a true/absolute heading is driving it
-  const arrowLeftFill = hasLiveHeading ? FOREST_LEAF : BARK_LIGHT;
-  const arrowRightFill = hasLiveHeading ? FOREST_DARK : BARK_DARK;
-  const arrowStroke = hasLiveHeading ? FOREST_DARK : BARK_DARK;
+  const arrowFilter = hasLiveHeading
+    ? 'none'
+    : 'grayscale(1) sepia(0.65) hue-rotate(-8deg) saturate(0.85) brightness(1.08)';
 
   const isInteractive = phase === 'idle' || phase === 'error';
   const distanceDisplay = nearest ? formatDistanceMeters(nearest.distanceMeters) : null;
@@ -256,9 +254,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
   const morphTransition = prefersReducedMotion
     ? 'none'
     : 'opacity 320ms ease, transform 400ms cubic-bezier(0.22, 1, 0.36, 1)';
-  const arrowColorTransition = prefersReducedMotion
-    ? 'none'
-    : 'fill 240ms ease, stroke 240ms ease';
+  const arrowFilterTransition = prefersReducedMotion ? 'none' : 'filter 240ms ease';
 
   const dialContent = (
     <div className="relative w-full h-full select-none" aria-hidden="true">
@@ -433,42 +429,16 @@ export const CompassDial: React.FC<CompassDialProps> = ({
       >
         <div
           ref={arrowLayerRef}
-          className="w-full h-full will-change-transform"
+          className="w-full h-full flex items-center justify-center will-change-transform"
           style={{ transform: 'rotate(0deg) translateZ(0)' }}
         >
-          <svg
-            width="100%"
-            height="100%"
-            viewBox={`0 0 ${String(VIEWBOX_SIZE)} ${String(VIEWBOX_SIZE)}`}
-            className="block overflow-visible"
-            aria-hidden="true"
-          >
-            <path
-              d="M 180 96 L 154 236 L 180 222 Z"
-              fill={arrowLeftFill}
-              stroke={arrowStroke}
-              strokeWidth="2.4"
-              strokeLinejoin="round"
-              style={{ transition: arrowColorTransition }}
-            />
-            <path
-              d="M 180 96 L 206 236 L 180 222 Z"
-              fill={arrowRightFill}
-              stroke={arrowStroke}
-              strokeWidth="2.4"
-              strokeLinejoin="round"
-              style={{ transition: arrowColorTransition }}
-            />
-            <circle
-              cx={CENTER}
-              cy={CENTER}
-              r="5.5"
-              fill="#FFFFFF"
-              stroke={arrowStroke}
-              strokeWidth="2.5"
-              style={{ transition: arrowColorTransition }}
-            />
-          </svg>
+          <img
+            src={logoArrowUrl}
+            alt=""
+            draggable={false}
+            className="w-[53%] h-[53%] object-contain"
+            style={{ filter: arrowFilter, transition: arrowFilterTransition }}
+          />
         </div>
       </div>
     </div>
