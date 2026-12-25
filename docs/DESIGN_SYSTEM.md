@@ -25,11 +25,11 @@ Treefinder inherits the **Luminous Cotton** Material Design 3 design language fr
 Self-hosted in `src/assets/fonts/` (preloaded via Vite):
 
 - **Sans**: `Roboto Flex` (`300–900` variable)
-- **Mono**: `Droid Sans Mono` (`400`), always paired with `tabular-nums` on live distance, bearing, and GPS accuracy readouts.
+- **Mono**: `Droid Sans Mono` (`400`), always paired with `tabular-nums` on live distance and GPS accuracy readouts.
 
 ## Shape, Elevation & Hero Workspace
 
 - **Concentric M3 Radii**: Cards `rounded-3xl` (28px), buttons/pills/chips `rounded-full`.
 - **Whisper Elevation**: `shadow-xs` on resting pills and circular icon buttons, `shadow-elevation-1` on recovery buttons.
-- **Logo-First Centerpiece**: The interactive `CompassDial` (`w-72 h-72 sm:w-80 sm:h-80`) floats directly on `#FFFFFF` with no header, footer, or surrounding button. Tapping it transitions the center tree artwork into a radar blip search animation and then into a two-tone faceted directional arrow while the logo's vector compass rose rotates with upright `N`/`E`/`S`/`W` letters. Reduced motion (`prefers-reduced-motion: reduce`) disables radar animations and rotation transitions.
-- **Honest Degraded Mode**: When device heading is confirmed denied, unsupported, or absent (`static-north`), the rose locks `N` at top, the arrow switches to warm bark tones showing true bearing, and a subtle pill reads `North-up · No compass` or `North-up · Motion denied`. Live compass mode displays no mode pill.
+- **Logo-First Centerpiece**: The interactive `CompassDial` (`w-72 h-72 sm:w-80 sm:h-80`) floats directly on `#FFFFFF` with a subtle `"Click to locate tree"` prompt above on the idle splash screen and no header, footer, or surrounding button. Tapping it transitions the center tree artwork into a radar blip search animation (keeping the compass rose locked North-up until a tree is located) and then into a two-tone faceted directional arrow while the logo's vector compass rose rotates with upright `N`/`E`/`S`/`W` letters. Reduced motion (`prefers-reduced-motion: reduce`) disables radar animations and rotation transitions.
+- **Honest Degraded Mode**: When device heading is confirmed denied, unsupported, or absent (`static-north`), the rose locks `N` at top, the arrow switches to warm bark tones showing true bearing alongside a cardinal label below the distance, and a subtle pill reads `North-up · No compass` or `North-up · Motion denied`. Live compass mode displays no mode pill or degree readout.

@@ -104,7 +104,8 @@ export const CompassDial: React.FC<CompassDialProps> = ({
   const ticks = useMemo(buildCompassTicks, []);
 
   const hasLiveHeading = compassMode === 'live' && headingDegrees !== null;
-  const targetDialDeg = hasLiveHeading ? -headingDegrees : 0;
+  const isTreeLocated = phase === 'active' && Boolean(nearest);
+  const targetDialDeg = isTreeLocated && hasLiveHeading ? -headingDegrees : 0;
   const targetArrowDeg = nearest
     ? hasLiveHeading
       ? computeRelativeArrowAngle(nearest.bearingDegrees, headingDegrees)

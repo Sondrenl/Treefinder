@@ -207,12 +207,15 @@ export const App: React.FC = () => {
     treeData.candidates.length === 0;
 
   const distanceDisplay = nearest ? formatDistanceMeters(nearest.distanceMeters) : null;
-  const roundedBearing = nearest ? Math.round(nearest.bearingDegrees) % 360 : null;
   const errorCopy = sensors.gpsError ? getGpsErrorMessage(sensors.gpsError) : null;
   const displayedRadius = treeData?.effectiveRadiusMeters ?? searchRadius;
 
   return (
     <main className="min-h-[100dvh] w-full bg-md-background text-md-on-background flex flex-col items-center justify-center gap-6 px-5 py-6">
+      {sensors.phase === 'idle' && (
+        <p className="text-sm font-semibold tracking-wide text-md-primary">Click to locate tree</p>
+      )}
+
       <CompassDial
         phase={sensors.phase}
         isLoadingTrees={isLoadingTrees}
@@ -224,7 +227,7 @@ export const App: React.FC = () => {
         onActivate={handleLocateClick}
       />
 
-      {/* Distance and bearing readout beneath the compass */}
+      {/* Distance readout beneath the compass */}
       {sensors.phase === 'active' && distanceDisplay && nearest && (
         <div
           className={`flex flex-col items-center transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
@@ -237,45 +240,17 @@ export const App: React.FC = () => {
               {distanceDisplay.unit}
             </span>
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-md-primary font-mono tabular-nums">
-            <span>{nearest.cardinal}</span>
-            <span aria-hidden="true" className="text-md-outline">
-              ·
-            </span>
-            <span>{String(roundedBearing)}°</span>
-          </div>
+          {sensors.compassMode === 'static-north' && (
+            <div className="mt-2 text-sm font-semibold text-md-tertiary font-mono">
+              {nearest.cardinal}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Active telemetry chips & controls */}
+      {/* Active controls & telemetry chips */}
       {(sensors.phase === 'locating' || sensors.phase === 'active') && (
         <div className="w-full max-w-sm flex flex-col items-center gap-5">
-          {(sensors.position ||
-            sensors.isPaused ||
-            (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {sensors.position && (
-                <span className="px-3 py-1.5 rounded-full bg-md-surface-container border border-md-outline-variant/20 text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
-                  GPS ±{String(sensors.position.accuracyMeters)} m
-                </span>
-              )}
-
-              {sensors.isPaused && (
-                <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                  Paused
-                </span>
-              )}
-
-              {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
-                <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
-                  {sensors.compassReason === 'ios-denied'
-                    ? 'North-up · Motion denied'
-                    : 'North-up · No compass'}
-                </span>
-              )}
-            </div>
-          )}
-
           {/* Empty radius state */}
           {noTreesFound && (
             <div className="w-full rounded-3xl border-2 border-dashed border-md-outline-variant/50 bg-md-surface-container/60 p-5 text-center flex flex-col items-center gap-3">
@@ -342,6 +317,32 @@ export const App: React.FC = () => {
               <Square className="w-4 h-4 fill-current" aria-hidden="true" />
             </button>
           </div>
+
+          {(sensors.position ||
+            sensors.isPaused ||
+            (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {sensors.position && (
+                <span className="px-3 py-1.5 rounded-full bg-md-surface-container border border-md-outline-variant/20 text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
+                  GPS ±{String(sensors.position.accuracyMeters)} m
+                </span>
+              )}
+
+              {sensors.isPaused && (
+                <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                  Paused
+                </span>
+              )}
+
+              {sensors.phase === 'active' && sensors.compassMode === 'static-north' && (
+                <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                  {sensors.compassReason === 'ios-denied'
+                    ? 'North-up · Motion denied'
+                    : 'North-up · No compass'}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
