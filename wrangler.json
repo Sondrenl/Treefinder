@@ -25,6 +25,16 @@
   "vars": {
     "CF_WEB_ANALYTICS_TOKEN": "39384d68f08a40f49e423db764c88573"
   },
+  "ratelimits": [
+    {
+      "name": "TREES_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ],
   "env": {
     "dev": {
       "name": "treefinder-dev",
@@ -46,6 +56,16 @@
         {
           "pattern": "treefinder-dev.namlos.studio",
           "custom_domain": true
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "TREES_RATE_LIMITER",
+          "namespace_id": "1002",
+          "simple": {
+            "limit": 30,
+            "period": 60
+          }
         }
       ]
     }

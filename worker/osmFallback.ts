@@ -6,6 +6,36 @@ const OVERPASS_TIMEOUT_MS = 6_500;
 const MAX_CANDIDATES = 80;
 const METERS_PER_LAT_DEGREE = 111_320;
 const DEG_TO_RAD = Math.PI / 180;
+const MIN_COOLDOWN_MS = 5_000;
+const MAX_COOLDOWN_MS = 120_000;
+const DEFAULT_COOLDOWN_429_MS = 45_000;
+const DEFAULT_COOLDOWN_5XX_MS = 30_000;
+
+let overpassCooldownUntilMs = 0;
+
+export class OverpassCooldownError extends Error {
+  constructor(remainingMs: number) {
+    super(`OSM Overpass is cooling down (${String(Math.ceil(remainingMs / 1000))}s remaining)`);
+    this.name = 'OverpassCooldownError';
+  }
+}
+
+function parseRetryAfterMs(header: string | null, fallbackMs: number, nowMs: number): number {
+  if (!header) return fallbackMs;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(seconds)) {
+      return Math.max(MIN_COOLDOWN_MS, Math.min(MAX_COOLDOWN_MS, seconds * 1000));
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - nowMs;
+    return Math.max(MIN_COOLDOWN_MS, Math.min(MAX_COOLDOWN_MS, delta));
+  }
+  return fallbackMs;
+}
 
 interface OverpassElement {
   type?: string;
@@ -37,6 +67,11 @@ export async function fetchOsmFallbackTrees(
   radiusMeters: number,
   fetchImpl: typeof fetch = fetch
 ): Promise<TreeCandidate[]> {
+  const nowMs = Date.now();
+  if (nowMs < overpassCooldownUntilMs) {
+    throw new OverpassCooldownError(overpassCooldownUntilMs - nowMs);
+  }
+
   const clampedRadius = Math.max(100, Math.min(1500, radiusMeters));
   const latDelta = clampedRadius / METERS_PER_LAT_DEGREE;
   const lonCos = Math.max(0.15, Math.cos(center.lat * DEG_TO_RAD));
@@ -61,6 +96,16 @@ export async function fetchOsmFallbackTrees(
   });
 
   if (!response.ok) {
+    if (response.status === 429 || response.status === 503 || response.status === 504) {
+      const defaultCooldown =
+        response.status === 429 ? DEFAULT_COOLDOWN_429_MS : DEFAULT_COOLDOWN_5XX_MS;
+      const cooldownMs = parseRetryAfterMs(
+        response.headers.get('Retry-After'),
+        defaultCooldown,
+        Date.now()
+      );
+      overpassCooldownUntilMs = Math.max(overpassCooldownUntilMs, Date.now() + cooldownMs);
+    }
     throw new Error(`OSM Overpass request failed with HTTP ${String(response.status)}`);
   }
 

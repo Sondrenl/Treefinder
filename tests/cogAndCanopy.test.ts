@@ -1208,4 +1208,42 @@ describe('COG Reader allowlist, parsing, and canopy extraction', () => {
     const maxDist = Math.max(...thinned.map((c) => haversineDistanceMeters(center, c.coords)));
     expect(maxDist).toBeGreaterThan(300);
   });
+
+  it('negative-caches missing CHMv2 S3 404 headers in edgeCache for 24h', async () => {
+    const store = new Map<string, Response>();
+    const mockCache = {
+      match: async (req: RequestInfo | URL) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        const found = store.get(key);
+        return found ? found.clone() : undefined;
+      },
+      put: async (req: RequestInfo | URL, res: Response) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        store.set(key, res.clone());
+      },
+    } as unknown as Cache;
+
+    let s3Calls = 0;
+    const stubFetch: typeof fetch = async () => {
+      s3Calls += 1;
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const first = await fetchChmTrees({ lat: 59.9139, lon: 10.7522 }, 600, stubFetch, {
+      edgeCache: mockCache,
+    });
+    expect(first.tileFound).toBe(false);
+    expect(first.stats.headerCacheHits).toBe(0);
+    expect(first.stats.headerCacheMisses).toBe(1);
+    expect(s3Calls).toBe(1);
+
+    // Second lookup hits negative-cache sentinel without touching S3
+    const second = await fetchChmTrees({ lat: 59.9139, lon: 10.7522 }, 600, stubFetch, {
+      edgeCache: mockCache,
+    });
+    expect(second.tileFound).toBe(false);
+    expect(second.stats.headerCacheHits).toBe(1);
+    expect(second.stats.headerCacheMisses).toBe(0);
+    expect(s3Calls).toBe(1);
+  });
 });

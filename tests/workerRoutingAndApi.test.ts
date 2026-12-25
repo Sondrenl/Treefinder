@@ -358,15 +358,23 @@ describe('Worker /api/trees validation, privacy quantization, and fallback', () 
     );
     expect(timeoutRes.status).toBe(504);
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response('Too Many Requests', { status: 429 }))
-    );
-    const rateRes = await worker.fetch(
-      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
-      env
-    );
-    expect(rateRes.status).toBe(502);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('Too Many Requests', { status: 429 }))
+      );
+      const rateRes = await worker.fetch(
+        new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
+        env
+      );
+      expect(rateRes.status).toBe(502);
+      // Advance past Overpass cooldown so subsequent tests start cleanly
+      vi.setSystemTime(new Date('2026-12-25T12:05:00Z'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns 200 no_trees when CHMv2 covers a cell with zero trees even if Overpass returns 429', async () => {
@@ -419,29 +427,195 @@ describe('Worker /api/trees validation, privacy quantization, and fallback', () 
     view.setFloat64(tieOffset + 32, centerMerc.y + (height / 2) * scale, true);
     new Uint8Array(out).set(compressed, tileDataOffset);
 
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-25T13:00:00Z'));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('dataforgood-fb-data.s3.amazonaws.com')) {
+            const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
+            const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+            const start = match ? Number(match[1]) : 0;
+            const end = match ? Math.min(out.byteLength - 1, Number(match[2])) : out.byteLength - 1;
+            return new Response(out.slice(start, end + 1), { status: 206 });
+          }
+          return new Response('Rate limited', { status: 429 });
+        })
+      );
+
+      const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
+      const res = await worker.fetch(
+        new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
+        env
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { status: string; candidates: unknown[] };
+      expect(body.status).toBe('no_trees');
+      expect(body.candidates).toEqual([]);
+      vi.setSystemTime(new Date('2026-12-25T13:05:00Z'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces API security headers, cross-site rejection, radius tiers, and JSON 404 on unknown /api/* paths', async () => {
+    const { env } = createMockAssets(() => new Response('<!doctype html>', { status: 200 }));
+
+    // Unknown /api/* routes (including trailing slash /api/trees/) return JSON 404, not SPA HTML
+    for (const apiPath of ['/api', '/api/trees/', '/api/unknown', '/%61pi/secret']) {
+      const notFoundRes = await worker.fetch(
+        new Request(`https://treefinder-dev.namlos.studio${apiPath}`),
+        env
+      );
+      expect(notFoundRes.status).toBe(404);
+      expect(notFoundRes.headers.get('Content-Type')).toContain('application/json');
+      expect(notFoundRes.headers.get('Cache-Control')).toBe('no-store');
+      expect(notFoundRes.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+      expect(notFoundRes.headers.get('Content-Security-Policy')).toBe(
+        "default-src 'none'; frame-ancestors 'none'"
+      );
+    }
+
+    // Sec-Fetch-Site: cross-site is rejected with 403
+    const crossSiteRes = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75', {
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+      }),
+      env
+    );
+    expect(crossSiteRes.status).toBe(403);
+    expect(crossSiteRes.headers.get('Strict-Transport-Security')).toContain('max-age=');
+    expect(crossSiteRes.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(crossSiteRes.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+
+    // r <= 0 returns 400 instead of silently clamping to 100
+    for (const badRadius of ['0', '-50']) {
+      const badRes = await worker.fetch(
+        new Request(`https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75&r=${badRadius}`),
+        env
+      );
+      expect(badRes.status).toBe(400);
+    }
+
+    // Canonical radius tiers: <= 600 -> 600, > 600 -> 1200
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.includes('dataforgood-fb-data.s3.amazonaws.com')) {
-          const rangeHeader = new Headers(init?.headers).get('Range') ?? '';
-          const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
-          const start = match ? Number(match[1]) : 0;
-          const end = match ? Math.min(out.byteLength - 1, Number(match[2])) : out.byteLength - 1;
-          return new Response(out.slice(start, end + 1), { status: 206 });
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('dataforgood-fb-data.s3.amazonaws.com')) {
+          return new Response('Missing', { status: 404 });
         }
-        return new Response('Rate limited', { status: 429 });
+        return new Response(JSON.stringify({ elements: [] }), { status: 200 });
       })
     );
 
-    const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
-    const res = await worker.fetch(
-      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75'),
+    const tier600 = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75&r=250'),
       env
     );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { status: string; candidates: unknown[] };
-    expect(body.status).toBe('no_trees');
-    expect(body.candidates).toEqual([]);
+    expect(((await tier600.json()) as { searchRadiusMeters: number }).searchRadiusMeters).toBe(600);
+
+    const tier1200 = await worker.fetch(
+      new Request('https://treefinder-dev.namlos.studio/api/trees?lat=59.91&lon=10.75&r=750'),
+      env
+    );
+    expect(((await tier1200.json()) as { searchRadiusMeters: number }).searchRadiusMeters).toBe(1200);
+  });
+
+  it('rate-limits Edge Cache misses only and logs privacy-safe trees_lookup JSON without raw GPS or IP', async () => {
+    const rawLat = '59.9139123';
+    const rawLon = '10.7522456';
+    const clientIp = '203.0.113.42';
+    const expectedCell = snapToPrivacyGrid({ lat: Number(rawLat), lon: Number(rawLon) });
+
+    const store = new Map<string, Response>();
+    const mockCache = {
+      match: async (req: RequestInfo | URL) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        const found = store.get(key);
+        return found ? found.clone() : undefined;
+      },
+      put: async (req: RequestInfo | URL, res: Response) => {
+        const key = typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url;
+        store.set(key, res.clone());
+      },
+    } as unknown as Cache;
+
+    vi.stubGlobal('caches', { default: mockCache });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('dataforgood-fb-data.s3.amazonaws.com')) {
+          return new Response('Missing', { status: 404 });
+        }
+        return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+      })
+    );
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const limitMock = vi.fn(async () => ({ success: true }));
+    const { env } = createMockAssets(() => new Response('nope', { status: 404 }));
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        void p;
+      },
+    };
+
+    const firstRes = await worker.fetch(
+      new Request(
+        `https://treefinder-dev.namlos.studio/api/trees?lat=${rawLat}&lon=${rawLon}&r=500`,
+        { headers: { 'CF-Connecting-IP': clientIp } }
+      ),
+      { ...env, TREES_RATE_LIMITER: { limit: limitMock } },
+      ctx
+    );
+    expect(firstRes.status).toBe(200);
+    expect(limitMock).toHaveBeenCalledTimes(1);
+    expect(limitMock).toHaveBeenCalledWith({ key: clientIp });
+
+    // Wait briefly for waitUntil cache write
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Verify structured log contains quantized cellKey and zero raw GPS or IP
+    const loggedLines = logSpy.mock.calls.map((args) => String(args[0]));
+    const lookupLine = loggedLines.find((line) => line.includes('"event":"trees_lookup"'));
+    expect(lookupLine).toBeDefined();
+    expect(lookupLine).not.toContain(rawLat);
+    expect(lookupLine).not.toContain(rawLon);
+    expect(lookupLine).not.toContain(clientIp);
+    const parsedLog = JSON.parse(lookupLine ?? '{}') as {
+      cellKey: string;
+      httpStatus: number;
+      r: number;
+    };
+    expect(parsedLog.cellKey).toBe(expectedCell.key);
+    expect(parsedLog.httpStatus).toBe(200);
+    expect(parsedLog.r).toBe(600);
+
+    // Rate-limit exhausted: cached hit still succeeds (200), uncached miss gets 429 + Retry-After
+    limitMock.mockResolvedValue({ success: false });
+
+    const cachedHitRes = await worker.fetch(
+      new Request(
+        `https://treefinder-dev.namlos.studio/api/trees?lat=${rawLat}&lon=${rawLon}&r=500`,
+        { headers: { 'CF-Connecting-IP': clientIp } }
+      ),
+      { ...env, TREES_RATE_LIMITER: { limit: limitMock } },
+      ctx
+    );
+    expect(cachedHitRes.status).toBe(200);
+    expect(limitMock).toHaveBeenCalledTimes(1);
+
+    const uncachedMissRes = await worker.fetch(
+      new Request(
+        `https://treefinder-dev.namlos.studio/api/trees?lat=60.5&lon=11.5&r=600`,
+        { headers: { 'CF-Connecting-IP': clientIp } }
+      ),
+      { ...env, TREES_RATE_LIMITER: { limit: limitMock } },
+      ctx
+    );
+    expect(uncachedMissRes.status).toBe(429);
+    expect(uncachedMissRes.headers.get('Retry-After')).toBe('60');
   });
 });

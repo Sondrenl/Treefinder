@@ -22,6 +22,8 @@ const MAX_IFD_LEVELS = 16;
 const MAX_MERGED_CANDIDATES = 500;
 const UPSTREAM_TIMEOUT_MS = 9_000;
 const HEADER_CACHE_TTL_SECONDS = 604_800;
+const MISSING_HEADER_CACHE_TTL_SECONDS = 86_400;
+const MISSING_HEADER_SENTINEL = 'X-CHM-Missing';
 
 export interface CogMetadata {
   width: number;
@@ -702,6 +704,9 @@ async function loadCogHeaderBuffer(
   if (edgeCache && headerCacheKey) {
     const cachedHeader = await edgeCache.match(headerCacheKey);
     if (cachedHeader) {
+      if (cachedHeader.headers.get(MISSING_HEADER_SENTINEL) === '1') {
+        return { status: 404, buffer: new ArrayBuffer(0), headerCacheHit: true };
+      }
       const cachedBuf = await cachedHeader.arrayBuffer();
       if (cachedBuf.byteLength >= 8) {
         return { status: 200, buffer: cachedBuf, headerCacheHit: true };
@@ -709,8 +714,32 @@ async function loadCogHeaderBuffer(
     }
   }
 
+  const cacheMissingHeader = async () => {
+    if (!edgeCache || !headerCacheKey) return;
+    const putPromise = edgeCache
+      .put(
+        headerCacheKey,
+        new Response(null, {
+          status: 200,
+          headers: {
+            [MISSING_HEADER_SENTINEL]: '1',
+            'Cache-Control': `public, max-age=${String(MISSING_HEADER_CACHE_TTL_SECONDS)}`,
+          },
+        })
+      )
+      .catch(() => {
+        // Non-fatal edge cache write failure
+      });
+    if (cacheOptions?.ctx) {
+      cacheOptions.ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
+  };
+
   let headerResult = await fetchRangeBytes(url, 0, INITIAL_HEADER_BYTES - 1, fetchImpl);
   if (headerResult.status === 404) {
+    await cacheMissingHeader();
     return { ...headerResult, headerCacheHit: false };
   }
 
@@ -721,6 +750,7 @@ async function loadCogHeaderBuffer(
   if (requiredBytes > headerResult.buffer.byteLength) {
     headerResult = await fetchRangeBytes(url, 0, requiredBytes - 1, fetchImpl);
     if (headerResult.status === 404) {
+      await cacheMissingHeader();
       return { ...headerResult, headerCacheHit: false };
     }
   }
