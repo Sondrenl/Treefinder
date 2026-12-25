@@ -17,7 +17,6 @@ export interface OrientationReading {
 
 export interface HeadingSample {
   headingDegrees: number;
-  accuracyDegrees: number | null;
   source: 'ios-webkit' | 'android-absolute';
 }
 
@@ -117,11 +116,6 @@ export function normalizeOrientationEvent(
 
     return {
       headingDegrees: normalizeDegrees(reading.webkitCompassHeading),
-      accuracyDegrees:
-        typeof reading.webkitCompassAccuracy === 'number' &&
-        Number.isFinite(reading.webkitCompassAccuracy)
-          ? reading.webkitCompassAccuracy
-          : null,
       source: 'ios-webkit',
     };
   }
@@ -148,7 +142,6 @@ export function normalizeOrientationEvent(
 
     return {
       headingDegrees,
-      accuracyDegrees: null,
       source: 'android-absolute',
     };
   }
@@ -167,4 +160,73 @@ export function getScreenOrientationAngle(): number {
     return legacyOrientation;
   }
   return 0;
+}
+
+export interface CalibrationState {
+  needsCalibration: boolean;
+  pendingState: boolean | null;
+  pendingSinceMs: number | null;
+}
+
+const CALIBRATION_POOR_ACCURACY_DEG = 30;
+const CALIBRATION_GOOD_ACCURACY_DEG = 20;
+export const CALIBRATION_DEBOUNCE_MS = 1_500;
+
+export function initialCalibrationState(): CalibrationState {
+  return {
+    needsCalibration: false,
+    pendingState: null,
+    pendingSinceMs: null,
+  };
+}
+
+/**
+ * Updates compass calibration warning state using hysteresis and time-based
+ * debouncing so brief magnetic interference never flickers the UI hint.
+ */
+export function updateCalibrationState(
+  state: CalibrationState,
+  rawAccuracyDegrees: number | null | undefined,
+  nowMs: number,
+  debounceMs = CALIBRATION_DEBOUNCE_MS
+): CalibrationState {
+  if (typeof rawAccuracyDegrees !== 'number' || !Number.isFinite(rawAccuracyDegrees)) {
+    return state;
+  }
+
+  let desired: boolean | null = null;
+  if (rawAccuracyDegrees < 0 || rawAccuracyDegrees >= CALIBRATION_POOR_ACCURACY_DEG) {
+    desired = true;
+  } else if (rawAccuracyDegrees <= CALIBRATION_GOOD_ACCURACY_DEG) {
+    desired = false;
+  }
+
+  if (desired === null || desired === state.needsCalibration) {
+    if (state.pendingState === null && state.pendingSinceMs === null) {
+      return state;
+    }
+    return {
+      needsCalibration: state.needsCalibration,
+      pendingState: null,
+      pendingSinceMs: null,
+    };
+  }
+
+  if (state.pendingState !== desired || state.pendingSinceMs === null) {
+    return {
+      needsCalibration: state.needsCalibration,
+      pendingState: desired,
+      pendingSinceMs: nowMs,
+    };
+  }
+
+  if (nowMs - state.pendingSinceMs >= debounceMs) {
+    return {
+      needsCalibration: desired,
+      pendingState: null,
+      pendingSinceMs: null,
+    };
+  }
+
+  return state;
 }

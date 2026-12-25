@@ -53,10 +53,11 @@ export const App: React.FC = () => {
   const [hasDataError, setHasDataError] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
-  // Guards against infinite retry loops on upstream errors and prevents aborted
-  // requests from clearing loading/error state owned by a newer in-flight lookup.
+  // Guards against infinite retry loops on upstream errors, prevents GPS ticks
+  // from aborting in-flight lookups, and stops aborted requests from mutating UI.
   const lookupGenRef = useRef(0);
-  const lastAttemptKeyRef = useRef<string | null>(null);
+  const failedAttemptKeyRef = useRef<string | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
   const forceRefreshNextRef = useRef(false);
   const minSearchUntilRef = useRef(0);
   const minSearchTimerRef = useRef<number | null>(null);
@@ -92,7 +93,9 @@ export const App: React.FC = () => {
 
       const radius = options.radiusMeters ?? searchRadius;
       const cell = snapToPrivacyGrid(coords);
-      lastAttemptKeyRef.current = `${cell.key}@${String(radius)}`;
+      const attemptKey = `${cell.key}@${String(radius)}`;
+      inFlightKeyRef.current = attemptKey;
+      failedAttemptKeyRef.current = null;
 
       clearMinSearchTimer();
       const gen = ++lookupGenRef.current;
@@ -123,15 +126,19 @@ export const App: React.FC = () => {
         }
         if (gen === lookupGenRef.current) {
           minSearchUntilRef.current = 0;
+          failedAttemptKeyRef.current = result.isStale ? attemptKey : null;
           setTreeData(result);
         }
       } catch {
         if (gen === lookupGenRef.current) {
           minSearchUntilRef.current = 0;
+          failedAttemptKeyRef.current = attemptKey;
+          setTreeData(null);
           setHasDataError(true);
         }
       } finally {
         if (gen === lookupGenRef.current) {
+          inFlightKeyRef.current = null;
           setIsLoadingTrees(false);
         }
       }
@@ -139,24 +146,32 @@ export const App: React.FC = () => {
     [clearMinSearchTimer, searchRadius]
   );
 
-  // Trigger lookup when GPS arrives, user enters a new cell/radius, or moves near
-  // the cached cell boundary. Never retries automatically after an error for the
-  // same (cellKey, radius) until the user explicitly taps Retry or moves.
+  // Trigger lookup when GPS arrives, radius changes, cached data expires, or user
+  // enters a new cell near the cached coverage boundary. Suppresses automatic
+  // retries only while a lookup is in-flight or after a failed/stale attempt for
+  // the same (cellKey, radius).
   useEffect(() => {
     const pos = sensors.position;
     if (sensors.phase !== 'active' || !pos) return;
 
     const currentCell = snapToPrivacyGrid(pos.coords);
     const attemptKey = `${currentCell.key}@${String(searchRadius)}`;
-    if (attemptKey === lastAttemptKeyRef.current) {
+    if (
+      attemptKey === inFlightKeyRef.current ||
+      attemptKey === failedAttemptKeyRef.current
+    ) {
       return;
     }
 
-    const needsFetch =
-      !treeData ||
-      treeData.searchRadiusMeters !== searchRadius ||
+    const isExpired = treeData !== null && Date.now() >= treeData.expiresAt;
+    const crossedBoundary =
+      treeData !== null &&
+      treeData.cellKey !== currentCell.key &&
       haversineDistanceMeters(pos.coords, treeData.center) >
         Math.min(treeData.searchRadiusMeters, Math.max(150, treeData.effectiveRadiusMeters)) * 0.7;
+
+    const needsFetch =
+      !treeData || treeData.searchRadiusMeters !== searchRadius || isExpired || crossedBoundary;
 
     if (needsFetch) {
       const forceRefresh = forceRefreshNextRef.current;
@@ -200,7 +215,8 @@ export const App: React.FC = () => {
       typeof window !== 'undefined' &&
       Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     lookupGenRef.current += 1;
-    lastAttemptKeyRef.current = null;
+    failedAttemptKeyRef.current = null;
+    inFlightKeyRef.current = null;
     forceRefreshNextRef.current = forceRefresh;
     clearMinSearchTimer();
     minSearchUntilRef.current =
@@ -223,9 +239,22 @@ export const App: React.FC = () => {
     startFreshSearch(true);
   };
 
+  const handleRetrySearch = () => {
+    if (sensors.phase === 'active' && sensors.position) {
+      failedAttemptKeyRef.current = null;
+      void runLookup(sensors.position.coords, {
+        radiusMeters: searchRadius,
+        forceRefresh: true,
+      });
+      return;
+    }
+    handleNewSearch();
+  };
+
   const handleStopClick = () => {
     lookupGenRef.current += 1;
-    lastAttemptKeyRef.current = null;
+    failedAttemptKeyRef.current = null;
+    inFlightKeyRef.current = null;
     forceRefreshNextRef.current = false;
     clearMinSearchTimer();
     minSearchUntilRef.current = 0;
@@ -239,11 +268,12 @@ export const App: React.FC = () => {
 
   const handleExpandSearch = () => {
     if (!sensors.position) return;
+    const isAlreadyExpanded = searchRadius >= EXPANDED_SEARCH_RADIUS_METERS;
     setTreeData(null);
     setSearchRadius(EXPANDED_SEARCH_RADIUS_METERS);
     void runLookup(sensors.position.coords, {
       radiusMeters: EXPANDED_SEARCH_RADIUS_METERS,
-      forceRefresh: true,
+      forceRefresh: isAlreadyExpanded,
     });
   };
 
@@ -332,7 +362,7 @@ export const App: React.FC = () => {
                 </p>
                 <button
                   type="button"
-                  onClick={handleNewSearch}
+                  onClick={handleRetrySearch}
                   className="min-h-[44px] px-5 py-2 rounded-full bg-md-primary hover:bg-md-primary-hover text-md-on-primary text-sm font-semibold active:scale-95 transition-all motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
                 >
                   Retry search
@@ -365,7 +395,9 @@ export const App: React.FC = () => {
 
             {(sensors.position ||
               sensors.isPaused ||
-              (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
+              (sensors.phase === 'active' &&
+                (sensors.compassMode === 'static-north' ||
+                  (sensors.compassMode === 'live' && sensors.needsCalibration)))) && (
               <div className="flex flex-col items-center gap-2.5">
                 {sensors.position && (
                   <p className="text-xs font-medium text-md-on-surface-variant font-mono tabular-nums">
@@ -374,7 +406,9 @@ export const App: React.FC = () => {
                 )}
 
                 {(sensors.isPaused ||
-                  (sensors.phase === 'active' && sensors.compassMode === 'static-north')) && (
+                  (sensors.phase === 'active' &&
+                    (sensors.compassMode === 'static-north' ||
+                      (sensors.compassMode === 'live' && sensors.needsCalibration)))) && (
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     {sensors.isPaused && (
                       <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
@@ -387,6 +421,14 @@ export const App: React.FC = () => {
                         No compass sensor
                       </span>
                     )}
+
+                    {sensors.phase === 'active' &&
+                      sensors.compassMode === 'live' &&
+                      sensors.needsCalibration && (
+                        <span className="px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-medium text-amber-900">
+                          Calibrate compass
+                        </span>
+                      )}
                   </div>
                 )}
               </div>

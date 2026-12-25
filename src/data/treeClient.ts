@@ -19,6 +19,7 @@ export interface TreeFetchResult {
   effectiveRadiusMeters: number;
   source: TreeSource | null;
   candidates: TreeCandidate[];
+  expiresAt: number;
   fromCache: boolean;
   isStale: boolean;
 }
@@ -38,6 +39,7 @@ function toResult(entry: CachedTreeCell, fromCache: boolean, isStale: boolean): 
     effectiveRadiusMeters: entry.effectiveRadiusMeters,
     source: entry.source,
     candidates: entry.candidates,
+    expiresAt: entry.expiresAt,
     fromCache,
     isStale,
   };

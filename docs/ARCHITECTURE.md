@@ -43,7 +43,7 @@ flowchart LR
 
 ### 2. Sensors & Permission Lifecycle (`src/sensors/`)
 - **Why**: Geolocation and DeviceOrientation behave differently across iOS Safari, Android Chrome, and desktop browsers, and drain battery if left running in background tabs.
-- **Ownership**: Synchronous iOS compass permission on compass logo or retry tap, `watchPosition` lifecycle with sequence-guarded callbacks and transient GPS accuracy spike rejection across retries and `visibilitychange` pause/resume, platform heading normalization (`webkitCompassHeading` vs. tilt-compensated 3D `deviceorientationabsolute` + `screen.orientation.angle`), time-constant circular smoothing, and degraded-mode detection.
+- **Ownership**: Synchronous iOS compass permission (with stalled-prompt fallback timeout) on compass logo or retry tap, `watchPosition` lifecycle with sequence-guarded callbacks, transient GPS dropout resilience once active, and accuracy spike rejection across retries and `visibilitychange` pause/resume (via the testable `SensorController` state machine), platform heading normalization (`webkitCompassHeading` vs. tilt-compensated 3D `deviceorientationabsolute` + `screen.orientation.angle`), time-constant circular smoothing, degraded-mode detection, and debounced iOS compass calibration warnings.
 
 ### 3. Pure Geodesic & Heading Engine (`src/geo/`)
 - **Why**: Bearing, distance, Web Mercator scaling, and compass wrap-around math are correctness-critical and must behave identically across latitudes and devices.
