@@ -168,6 +168,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
   const morphTransition = prefersReducedMotion
     ? 'none'
     : 'opacity 320ms ease, transform 400ms cubic-bezier(0.22, 1, 0.36, 1)';
+  const rotationTransition = prefersReducedMotion ? 'none' : 'transform 500ms ease-in-out';
   const arrowColorTransition = prefersReducedMotion
     ? 'none'
     : 'fill 240ms ease, stroke 240ms ease';
@@ -195,7 +196,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
           transformBox: 'view-box',
           transform: `rotate(${String(dialRotation)}deg)`,
           transformOrigin: `${String(CENTER)}px ${String(CENTER)}px`,
-          transition: prefersReducedMotion ? 'none' : 'transform 120ms ease-out',
+          transition: rotationTransition,
         }}
       >
         <circle
@@ -280,7 +281,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
               transformBox: 'view-box',
               transform: `rotate(${String(-dialRotation)}deg)`,
               transformOrigin: `${String(x)}px ${String(y)}px`,
-              transition: prefersReducedMotion ? 'none' : 'transform 120ms ease-out',
+              transition: rotationTransition,
             }}
           >
             <text
@@ -381,7 +382,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
               transformBox: 'view-box',
               transform: `rotate(${String(arrowRotation)}deg)`,
               transformOrigin: `${String(CENTER)}px ${String(CENTER)}px`,
-              transition: prefersReducedMotion ? 'none' : 'transform 120ms ease-out',
+              transition: rotationTransition,
             }}
           >
             <path
