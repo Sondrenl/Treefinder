@@ -105,23 +105,32 @@ a {
   touch-action: manipulation;
 }
 
-@keyframes treefinder-radar-ring {
+@keyframes treefinder-radar-scale {
   0% {
     transform: scale(0.16) translateZ(0);
-    opacity: 0;
-    animation-timing-function: ease-out;
-  }
-  12% {
-    transform: scale(0.28) translateZ(0);
-    opacity: 0.72;
     animation-timing-function: cubic-bezier(0.22, 0.65, 0.35, 1);
   }
   82% {
     transform: scale(1) translateZ(0);
-    opacity: 0;
   }
   100% {
     transform: scale(1) translateZ(0);
+  }
+}
+
+@keyframes treefinder-radar-opacity {
+  0% {
+    opacity: 0;
+    animation-timing-function: ease-out;
+  }
+  12% {
+    opacity: 0.72;
+    animation-timing-function: ease-out;
+  }
+  82% {
+    opacity: 0;
+  }
+  100% {
     opacity: 0;
   }
 }
@@ -130,7 +139,9 @@ a {
   opacity: 0;
   will-change: transform, opacity;
   transform: scale(0.16) translateZ(0);
-  animation: treefinder-radar-ring 2.2s linear infinite both;
+  animation:
+    treefinder-radar-scale 2.2s linear infinite both,
+    treefinder-radar-opacity 2.2s linear infinite both;
 }
 
 @media (prefers-reduced-motion: reduce) {
