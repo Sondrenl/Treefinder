@@ -36,17 +36,20 @@ function createSensorHarness(options: {
   let activeError: PositionErrorCallback | null = null;
   let onChangeCalls: SensorSnapshot[] = [];
 
+  let hasGeolocation = options.hasGeolocation !== false;
+  let syncErrorCode = options.syncErrorCode;
+
   const env: SensorEnvironment = {
     getGeolocation: () =>
-      options.hasGeolocation === false
+      !hasGeolocation
         ? null
         : {
             watchPosition: (success, error) => {
               const id = nextWatchId++;
               activeSuccess = success;
               activeError = error ?? null;
-              if (options.syncErrorCode !== undefined && error) {
-                error({ code: options.syncErrorCode } as GeolocationPositionError);
+              if (syncErrorCode !== undefined && error) {
+                error({ code: syncErrorCode } as GeolocationPositionError);
               }
               return id;
             },
@@ -161,6 +164,12 @@ function createSensorHarness(options: {
     emitGpsError,
     emitOrientation,
     setVisibility,
+    setHasGeolocation: (next: boolean) => {
+      hasGeolocation = next;
+    },
+    setSyncErrorCode: (code: number | undefined) => {
+      syncErrorCode = code;
+    },
     clearedWatchIds,
     listenerCount,
     onChangeCalls,
@@ -340,5 +349,171 @@ describe('SensorController lifecycle', () => {
       webkitCompassAccuracy: -1,
     });
     expect(h.onChangeCalls.length).toBe(baselineEmissions + 1);
+  });
+
+  it('does not leak orientation listeners or emit live heading when resume fails synchronously', () => {
+    const h = createSensorHarness();
+    h.controller.activate();
+    h.emitGpsFix(59.91, 10.75);
+    h.emitOrientation('deviceorientation', {
+      webkitCompassHeading: 90,
+      webkitCompassAccuracy: 10,
+    });
+
+    h.setVisibility('hidden');
+    h.setSyncErrorCode(1); // PERMISSION_DENIED revoked while backgrounded
+    h.setVisibility('visible');
+
+    expect(h.controller.getSnapshot().phase).toBe('error');
+    expect(h.controller.getSnapshot().gpsError).toBe('denied');
+    expect(h.listenerCount()).toBe(0);
+
+    const callsBefore = h.onChangeCalls.length;
+    h.emitOrientation('deviceorientation', {
+      webkitCompassHeading: 180,
+      webkitCompassAccuracy: 10,
+    });
+    expect(h.onChangeCalls.length).toBe(callsBefore);
+
+    // Same invariant when geolocation disappears before visibility resume
+    const h2 = createSensorHarness();
+    h2.controller.activate();
+    h2.emitGpsFix(59.91, 10.75);
+    h2.setVisibility('hidden');
+    h2.setHasGeolocation(false);
+    h2.setVisibility('visible');
+    expect(h2.controller.getSnapshot().phase).toBe('error');
+    expect(h2.controller.getSnapshot().gpsError).toBe('unsupported');
+    expect(h2.listenerCount()).toBe(0);
+  });
+
+  it('skips iOS requestPermission and transient locating state when geolocation is unsupported', () => {
+    const requestPermission = vi.fn(async () => 'granted' as const);
+    const h = createSensorHarness({ hasGeolocation: false, requestPermission });
+    h.controller.activate();
+
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(h.controller.getSnapshot().phase).toBe('error');
+    expect(h.controller.getSnapshot().gpsError).toBe('unsupported');
+    expect(h.onChangeCalls.some((s) => s.phase === 'locating')).toBe(false);
+    expect(h.listenerCount()).toBe(0);
+  });
+
+  it('degrades to static-north when receiving continuous relative-only deviceorientation events', () => {
+    const h = createSensorHarness();
+    h.controller.activate();
+    h.emitGpsFix(59.91, 10.75);
+
+    for (let i = 0; i < 10; i += 1) {
+      h.emitOrientation('deviceorientation', { alpha: 90 + i * 5, absolute: false });
+      h.advanceMs(400);
+    }
+    expect(h.controller.getSnapshot().compassMode).toBe('static-north');
+    expect(h.controller.getSnapshot().headingDegrees).toBeNull();
+  });
+
+  it('handles denied, rejected, throwing, hidden-grant, and superseded iOS permission prompts cleanly', async () => {
+    // Denied
+    const denied = createSensorHarness({ requestPermission: async () => 'denied' });
+    denied.controller.activate();
+    await Promise.resolve();
+    expect(denied.controller.getSnapshot().compassMode).toBe('static-north');
+    expect(denied.listenerCount()).toBe(0);
+
+    // Rejected promise
+    const rejected = createSensorHarness({
+      requestPermission: async () => {
+        throw new Error('Blocked');
+      },
+    });
+    rejected.controller.activate();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejected.controller.getSnapshot().compassMode).toBe('static-north');
+    expect(rejected.listenerCount()).toBe(0);
+
+    // Synchronous throw
+    const syncThrow = createSensorHarness({
+      requestPermission: () => {
+        throw new Error('Not allowed');
+      },
+    });
+    syncThrow.controller.activate();
+    expect(syncThrow.controller.getSnapshot().compassMode).toBe('static-north');
+    expect(syncThrow.listenerCount()).toBe(0);
+
+    // Late grant after deactivate must not attach zombie listeners
+    let resolveLate!: (v: 'granted' | 'denied') => void;
+    const late = createSensorHarness({
+      requestPermission: () =>
+        new Promise<'granted' | 'denied'>((resolve) => {
+          resolveLate = resolve;
+        }),
+    });
+    late.controller.activate();
+    late.controller.deactivate();
+    resolveLate('granted');
+    await Promise.resolve();
+    expect(late.listenerCount()).toBe(0);
+
+    // Granted while hidden waits until visible to attach listeners
+    let resolveHidden!: (v: 'granted' | 'denied') => void;
+    const hidden = createSensorHarness({
+      requestPermission: () =>
+        new Promise<'granted' | 'denied'>((resolve) => {
+          resolveHidden = resolve;
+        }),
+    });
+    hidden.controller.activate();
+    hidden.setVisibility('hidden');
+    resolveHidden('granted');
+    await Promise.resolve();
+    expect(hidden.listenerCount()).toBe(0);
+    hidden.setVisibility('visible');
+    expect(hidden.listenerCount()).toBeGreaterThan(0);
+  });
+
+  it('prefers deviceorientationabsolute over duplicate deviceorientation events', () => {
+    const h = createSensorHarness();
+    h.controller.activate();
+    h.emitGpsFix(59.91, 10.75);
+
+    h.emitOrientation('deviceorientationabsolute', { alpha: 0, beta: 0, gamma: 0, absolute: true });
+    expect(h.controller.getSnapshot().headingDegrees).toBeCloseTo(0, 1);
+
+    // Duplicate deviceorientation event with different heading must be ignored
+    const callsBefore = h.onChangeCalls.length;
+    h.emitOrientation('deviceorientation', {
+      webkitCompassHeading: 180,
+      webkitCompassAccuracy: 10,
+    });
+    expect(h.onChangeCalls.length).toBe(callsBefore);
+    expect(h.controller.getSnapshot().headingDegrees).toBeCloseTo(0, 1);
+  });
+
+  it('ignores invalid GPS coords, transient accuracy spikes, and stale callbacks after hide/deactivate', () => {
+    const h = createSensorHarness();
+    h.controller.activate();
+
+    // Invalid coordinates must be ignored
+    h.emitGpsFix(Number.NaN, 10.75, 5, 1_000);
+    h.emitGpsFix(999, 10.75, 5, 1_000);
+    expect(h.controller.getSnapshot().phase).toBe('locating');
+
+    // Valid good fix establishes baseline
+    h.emitGpsFix(59.91, 10.75, 10, 2_000);
+    expect(h.controller.getSnapshot().phase).toBe('active');
+    expect(h.controller.getSnapshot().position?.accuracyMeters).toBe(10);
+
+    // Transient spike within 12s (> 80m and > 3x baseline) is rejected
+    h.emitGpsFix(59.92, 10.76, 150, 5_000);
+    expect(h.controller.getSnapshot().position?.accuracyMeters).toBe(10);
+    expect(h.controller.getSnapshot().position?.coords.lat).toBe(59.91);
+
+    // Stale callback after deactivate must be ignored
+    h.controller.deactivate();
+    h.emitGpsFix(59.95, 10.8, 5, 6_000);
+    expect(h.controller.getSnapshot().phase).toBe('idle');
+    expect(h.controller.getSnapshot().position).toBeNull();
   });
 });

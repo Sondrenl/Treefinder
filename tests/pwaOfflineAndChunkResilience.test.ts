@@ -12,6 +12,7 @@ interface SwCacheHarness {
     response: Response | null;
   }>;
   fetchMock: ReturnType<typeof vi.fn>;
+  installRequests: Request[];
   skipWaiting: ReturnType<typeof vi.fn>;
   clientsClaim: ReturnType<typeof vi.fn>;
 }
@@ -42,6 +43,7 @@ function createSwHarness(source: string, origin = 'https://treefinder.namlos.stu
     return `${url.pathname}${url.search}`;
   };
 
+  const installRequests: Request[] = [];
   const cachesMock = {
     open: async (name: string) => {
       let bucket = store.get(name);
@@ -50,10 +52,13 @@ function createSwHarness(source: string, origin = 'https://treefinder.namlos.stu
         store.set(name, bucket);
       }
       return {
-        addAll: async (urls: string[]) => {
+        addAll: async (urls: Array<string | Request>) => {
           for (const entry of urls) {
-            const res = await fetchMock(new Request(new URL(entry, origin).toString()));
-            bucket.set(normalizeKey(entry), res.clone());
+            const req =
+              entry instanceof Request ? entry : new Request(new URL(entry, origin).toString());
+            installRequests.push(req);
+            const res = await fetchMock(req);
+            bucket.set(normalizeKey(req), res.clone());
           }
         },
         put: async (req: RequestInfo | URL, res: Response) => {
@@ -139,6 +144,7 @@ function createSwHarness(source: string, origin = 'https://treefinder.namlos.stu
     runActivate,
     dispatchFetch,
     fetchMock,
+    installRequests,
     skipWaiting,
     clientsClaim,
   };
@@ -184,6 +190,16 @@ describe('buildServiceWorkerSource', () => {
 
     await harness.runInstall();
     expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+
+    // Unhashed shell URLs must bypass stale HTTP disk cache during SW install
+    const rootReq = harness.installRequests.find(
+      (r) => new URL(r.url).pathname === '/'
+    );
+    expect(rootReq?.cache).toBe('no-cache');
+    const assetReq = harness.installRequests.find(
+      (r) => new URL(r.url).pathname === '/assets/app-123.js'
+    );
+    expect(assetReq?.cache).toBe('default');
 
     await harness.runActivate();
     expect(harness.clientsClaim).toHaveBeenCalledTimes(1);
@@ -231,6 +247,19 @@ describe('buildServiceWorkerSource', () => {
     );
     expect(activeBucket?.has('/assets/no-store.js')).toBe(false);
 
+    // Non-basic (cors/opaque) responses must never be cached
+    harness.fetchMock.mockResolvedValueOnce(
+      makeBasicResponse('export const cors = 1;', {
+        status: 200,
+        contentType: 'application/javascript',
+        type: 'cors',
+      })
+    );
+    await harness.dispatchFetch(
+      new Request('https://treefinder.namlos.studio/assets/cors.js')
+    );
+    expect(activeBucket?.has('/assets/cors.js')).toBe(false);
+
     // Valid uncached 200 asset response is cached for future offline reads
     harness.fetchMock.mockResolvedValueOnce(
       makeBasicResponse('export const lazy = 1;', {
@@ -252,13 +281,42 @@ describe('buildServiceWorkerSource', () => {
     expect(offlineAsset.response?.status).toBe(503);
     expect(offlineAsset.response?.headers.get('Cache-Control')).toBe('no-store');
 
-    // /api/* and /sw.js bypass the service worker completely
-    const api = await harness.dispatchFetch(
-      new Request('https://treefinder.namlos.studio/api/trees?lat=59.9&lon=10.7')
+    // /api/*, /sw.js, percent-encoded equivalents, non-GET, and cross-origin bypass SW
+    for (const bypassUrl of [
+      'https://treefinder.namlos.studio/api/trees?lat=59.9&lon=10.7',
+      'https://treefinder.namlos.studio/%61pi/trees?lat=59.9&lon=10.7',
+      'https://treefinder.namlos.studio/sw.js',
+      'https://treefinder.namlos.studio/%73w.js',
+      'https://other.example.com/assets/app-123.js',
+    ]) {
+      const res = await harness.dispatchFetch(new Request(bypassUrl));
+      expect(res.handled).toBe(false);
+    }
+    const postRes = await harness.dispatchFetch(
+      new Request('https://treefinder.namlos.studio/assets/app-123.js', { method: 'POST' })
     );
-    expect(api.handled).toBe(false);
-    const sw = await harness.dispatchFetch(new Request('https://treefinder.namlos.studio/sw.js'));
-    expect(sw.handled).toBe(false);
+    expect(postRes.handled).toBe(false);
+
+    // Percent-encoded /%61ssets/missing.js returns 404 without caching
+    harness.fetchMock.mockResolvedValueOnce(
+      makeBasicResponse('Not Found', { status: 404, cacheControl: 'no-store' })
+    );
+    const encodedMissing = await harness.dispatchFetch(
+      new Request('https://treefinder.namlos.studio/%61ssets/missing.js')
+    );
+    expect(encodedMissing.response?.status).toBe(404);
+    expect(activeBucket?.has('/%61ssets/missing.js')).toBe(false);
+
+    // Non-HTML 200 navigate response must NOT overwrite cached '/'
+    const originalRoot = await activeBucket?.get('/')?.clone().text();
+    harness.fetchMock.mockResolvedValueOnce(
+      makeBasicResponse('{"bad":true}', { status: 200, contentType: 'application/json' })
+    );
+    await harness.dispatchFetch(
+      new Request('https://treefinder.namlos.studio/some-route'),
+      'navigate'
+    );
+    expect(await activeBucket?.get('/')?.clone().text()).toBe(originalRoot);
 
     // Offline navigation falls back to precached '/'
     harness.fetchMock.mockRejectedValueOnce(new TypeError('Network error'));
@@ -325,5 +383,30 @@ describe('initChunkResilience', () => {
     expect(reload).toHaveBeenCalledTimes(1);
 
     cleanup();
+  });
+
+  it('handles unhandledrejection chunk-load errors offline and online', () => {
+    const offline = setupWindow(false);
+    const cleanupOffline = initChunkResilience();
+    const offlineEvent = {
+      reason: new TypeError('Failed to fetch dynamically imported module: /assets/x.js'),
+      preventDefault: vi.fn(),
+    };
+    offline.listeners.get('unhandledrejection')?.(offlineEvent);
+    expect(offlineEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(offline.reload).not.toHaveBeenCalled();
+    expect(offline.storage.size).toBe(0);
+    cleanupOffline();
+
+    const online = setupWindow(true);
+    const cleanupOnline = initChunkResilience();
+    const onlineEvent = {
+      reason: new TypeError('Failed to fetch dynamically imported module: /assets/x.js'),
+      preventDefault: vi.fn(),
+    };
+    online.listeners.get('unhandledrejection')?.(onlineEvent);
+    expect(onlineEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(online.reload).toHaveBeenCalledTimes(1);
+    cleanupOnline();
   });
 });

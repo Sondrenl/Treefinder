@@ -49,9 +49,13 @@ export interface FakeIndexedDbController {
   openCursorCalls: number;
   lastDb: FakeDatabase | null;
   abortNextRead: boolean;
+  abortNextWrite: boolean;
   quotaErrorOnNextWrite: boolean;
   throwOnNextTransaction: boolean;
   blockNextOpen: boolean;
+  failNextOpen: 'error' | 'throw' | null;
+  deferNextRead: boolean;
+  flushDeferredRead: (() => void) | null;
   fireLateBlockedSuccess: (() => void) | null;
   triggerClose: () => void;
   triggerVersionChange: () => void;
@@ -72,9 +76,13 @@ export function createFakeIndexedDb(): FakeIndexedDbController {
     openCursorCalls: 0,
     lastDb: null,
     abortNextRead: false,
+    abortNextWrite: false,
     quotaErrorOnNextWrite: false,
     throwOnNextTransaction: false,
     blockNextOpen: false,
+    failNextOpen: null,
+    deferNextRead: false,
+    flushDeferredRead: null,
     fireLateBlockedSuccess: null,
     triggerClose() {
       controller.lastDb?.onclose?.();
@@ -168,9 +176,19 @@ export function createFakeIndexedDb(): FakeIndexedDbController {
                     tx.onabort?.();
                     return;
                   }
-                  req.result = activeStore.get(keyToString(key));
-                  req.onsuccess?.();
-                  finishOp();
+                  const captured = activeStore.get(keyToString(key));
+                  const deliver = () => {
+                    if (failed || finished) return;
+                    req.result = captured;
+                    req.onsuccess?.();
+                    finishOp();
+                  };
+                  if (mode === 'readonly' && controller.deferNextRead) {
+                    controller.deferNextRead = false;
+                    controller.flushDeferredRead = deliver;
+                    return;
+                  }
+                  deliver();
                 });
                 return req;
               },
@@ -185,6 +203,13 @@ export function createFakeIndexedDb(): FakeIndexedDbController {
                 };
                 queueMicrotask(() => {
                   if (failed || finished) return;
+                  if (controller.abortNextWrite) {
+                    controller.abortNextWrite = false;
+                    failed = true;
+                    finished = true;
+                    tx.onabort?.();
+                    return;
+                  }
                   if (controller.quotaErrorOnNextWrite) {
                     controller.quotaErrorOnNextWrite = false;
                     const err = new Error('QuotaExceededError');
@@ -295,6 +320,10 @@ export function createFakeIndexedDb(): FakeIndexedDbController {
   const factory = {
     open: (_name: string, _version?: number) => {
       controller.openCount += 1;
+      if (controller.failNextOpen === 'throw') {
+        controller.failNextOpen = null;
+        throw new Error('SecurityError');
+      }
       const db = makeDb();
       const req: FakeOpenRequest = {
         result: db,
@@ -305,7 +334,13 @@ export function createFakeIndexedDb(): FakeIndexedDbController {
         onblocked: null,
       };
 
-      if (controller.blockNextOpen) {
+      if (controller.failNextOpen === 'error') {
+        controller.failNextOpen = null;
+        queueMicrotask(() => {
+          req.error = new Error('UnknownError');
+          req.onerror?.();
+        });
+      } else if (controller.blockNextOpen) {
         controller.blockNextOpen = false;
         controller.fireLateBlockedSuccess = () => {
           controller.fireLateBlockedSuccess = null;

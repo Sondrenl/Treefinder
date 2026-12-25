@@ -451,4 +451,90 @@ describe('SpatialTreeCache IndexedDB hardening', () => {
     expect(store?.has('c3@600')).toBe(true);
     expect(store?.has('c4@600')).toBe(true);
   });
+
+  it('does not let a slow concurrent get() overwrite a newer in-memory set()', async () => {
+    const fakeIdb = createFakeIndexedDb();
+    vi.stubGlobal('indexedDB', fakeIdb.factory);
+
+    const cell = snapToPrivacyGrid(sampleCoords);
+    const entryKey = makeCacheEntryKey(cell.key, 600);
+    const olderCandidate = { ...sampleCandidate, id: 'older' };
+    const newerCandidate = { ...sampleCandidate, id: 'newer' };
+
+    // Seed IndexedDB with V1 (fetchedAt: 1_000) via a separate writer
+    const writer = new SpatialTreeCache();
+    await writer.set(cell.key, cell.center, 600, [olderCandidate], 'chmv2', 1_000);
+
+    // Cold reader starts get() reading V1, deferred before req.onsuccess
+    const reader = new SpatialTreeCache();
+    fakeIdb.deferNextRead = true;
+    const pendingGet = reader.get(entryKey);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Newer write V2 (fetchedAt: 5_000) updates memory before V1 read completes
+    await reader.set(cell.key, cell.center, 600, [newerCandidate], 'chmv2', 5_000);
+    fakeIdb.flushDeferredRead?.();
+
+    const readResult = await pendingGet;
+    expect(readResult?.candidates[0]?.id).toBe('newer');
+    const afterResult = await reader.get(entryKey);
+    expect(afterResult?.candidates[0]?.id).toBe('newer');
+  });
+
+  it('handles open throw/error, write abort/InvalidStateError, bad heightMeters, and effectiveRadius fallback', async () => {
+    const fakeIdb = createFakeIndexedDb();
+    vi.stubGlobal('indexedDB', fakeIdb.factory);
+
+    const cell = snapToPrivacyGrid(sampleCoords);
+    const cache = new SpatialTreeCache();
+
+    // open() throwing synchronously does not reject or permanently memoize null
+    fakeIdb.failNextOpen = 'throw';
+    expect(await cache.get('missing@600')).toBeNull();
+    // open() firing onerror recovers cleanly on next call
+    fakeIdb.failNextOpen = 'error';
+    expect(await cache.get('missing@600')).toBeNull();
+    await cache.set(cell.key, cell.center, 600, [sampleCandidate], 'chmv2', 1_000);
+    expect(fakeIdb.openCount).toBe(3);
+
+    // Write tx.onabort resolves cleanly while keeping entry in memory
+    fakeIdb.abortNextWrite = true;
+    await cache.set('aborted', cell.center, 600, [sampleCandidate], 'chmv2', 2_000);
+    expect((await cache.get('aborted@600'))?.candidates[0]?.id).toBe('tree-1');
+
+    // Write InvalidStateError invalidates handle and recovers
+    fakeIdb.throwOnNextTransaction = true;
+    await cache.set('invalid-state', cell.center, 600, [sampleCandidate], 'chmv2', 3_000);
+    expect((await cache.get('invalid-state@600'))?.candidates[0]?.id).toBe('tree-1');
+
+    // Validate candidate heightMeters rejection and effectiveRadiusMeters <= 0 fallback
+    const baseStore = fakeIdb.stores.get('cells');
+    const validBase = {
+      cellKey: cell.key,
+      center: cell.center,
+      searchRadiusMeters: 600,
+      source: 'chmv2',
+      fetchedAt: 1_000,
+      expiresAt: 100_000,
+    };
+    baseStore?.set('badHeightNan', {
+      ...validBase,
+      effectiveRadiusMeters: 600,
+      candidates: [{ ...sampleCandidate, heightMeters: Number.NaN }],
+    });
+    baseStore?.set('badHeightUndef', {
+      ...validBase,
+      effectiveRadiusMeters: 600,
+      candidates: [{ ...sampleCandidate, heightMeters: undefined }],
+    });
+    baseStore?.set('zeroEffectiveRadius', {
+      ...validBase,
+      effectiveRadiusMeters: 0,
+      candidates: [sampleCandidate],
+    });
+
+    expect(await cache.get('badHeightNan')).toBeNull();
+    expect(await cache.get('badHeightUndef')).toBeNull();
+    expect((await cache.get('zeroEffectiveRadius'))?.effectiveRadiusMeters).toBe(600);
+  });
 });

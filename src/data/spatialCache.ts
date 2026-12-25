@@ -237,6 +237,12 @@ export class SpatialTreeCache {
         req.onsuccess = () => {
           const validated = parseCachedTreeCell(req.result);
           if (validated) {
+            const existing = this.memory.get(entryKey);
+            if (existing && existing.fetchedAt >= validated.fetchedAt) {
+              this.touchLru(entryKey, existing);
+              finish(existing);
+              return;
+            }
             this.touchLru(entryKey, validated);
             finish(validated);
             return;

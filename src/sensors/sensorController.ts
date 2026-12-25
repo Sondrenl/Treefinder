@@ -205,6 +205,9 @@ export class SensorController {
   }
 
   private readonly handleOrientation = (rawEvent: Event): void => {
+    if (!this.active) {
+      return;
+    }
     const event = rawEvent as unknown as DeviceOrientationEventWithPermission;
     if (event.type === 'deviceorientation' && this.prefersAbsoluteEvent) {
       return;
@@ -285,6 +288,9 @@ export class SensorController {
   }
 
   private attachOrientationListeners(): void {
+    if (!this.active) {
+      return;
+    }
     if (
       this.orientationPermissionState === 'pending' ||
       this.orientationPermissionState === 'denied'
@@ -410,7 +416,6 @@ export class SensorController {
    */
   activate(): void {
     const seq = ++this.activationSeq;
-    this.active = true;
     this.hasFix = false;
     this.hasConfirmedCompass = false;
     this.orientationPermissionState = 'unknown';
@@ -419,7 +424,23 @@ export class SensorController {
     this.resetHeadingTracking();
     this.clearPermissionTimer();
     this.detachOrientationListeners();
+    this.stopGeolocation();
 
+    if (!this.env.getGeolocation()) {
+      this.active = false;
+      this.emit({
+        phase: 'error',
+        position: null,
+        gpsError: 'unsupported',
+        compassMode: 'pending',
+        headingDegrees: null,
+        needsCalibration: false,
+        isPaused: false,
+      });
+      return;
+    }
+
+    this.active = true;
     this.emit({
       phase: 'locating',
       position: null,
@@ -530,7 +551,9 @@ export class SensorController {
     } else if (state === 'visible') {
       this.emit({ isPaused: false });
       this.startGeolocation();
-      this.attachOrientationListeners();
+      if (this.active) {
+        this.attachOrientationListeners();
+      }
     }
   }
 

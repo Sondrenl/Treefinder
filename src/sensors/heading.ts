@@ -17,7 +17,6 @@ export interface OrientationReading {
 
 export interface HeadingSample {
   headingDegrees: number;
-  accuracyDegrees: number | null;
   source: 'ios-webkit' | 'android-absolute';
 }
 
@@ -117,11 +116,6 @@ export function normalizeOrientationEvent(
 
     return {
       headingDegrees: normalizeDegrees(reading.webkitCompassHeading),
-      accuracyDegrees:
-        typeof reading.webkitCompassAccuracy === 'number' &&
-        Number.isFinite(reading.webkitCompassAccuracy)
-          ? reading.webkitCompassAccuracy
-          : null,
       source: 'ios-webkit',
     };
   }
@@ -148,7 +142,6 @@ export function normalizeOrientationEvent(
 
     return {
       headingDegrees,
-      accuracyDegrees: null,
       source: 'android-absolute',
     };
   }

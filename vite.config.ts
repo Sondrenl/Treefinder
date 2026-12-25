@@ -29,7 +29,15 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
+      .then((cache) =>
+        cache.addAll(
+          PRECACHE_ASSETS.map((url) =>
+            url.startsWith('/assets/')
+              ? url
+              : new Request(new URL(url, self.location.origin).href, { cache: 'no-cache' })
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
