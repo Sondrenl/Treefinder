@@ -1,4 +1,4 @@
-import { haversineDistanceMeters } from '../geo/geodesic.ts';
+import { haversineDistanceMeters, isValidCoords } from '../geo/geodesic.ts';
 import type { Coords, TreeCandidate, TreeSource } from '../geo/types.ts';
 
 export interface CachedTreeCell {
@@ -61,7 +61,69 @@ function buildEntry(
   };
 }
 
-function openCacheDb(): Promise<IDBDatabase | null> {
+function isValidTreeSource(value: unknown): value is TreeSource {
+  return value === 'chmv2' || value === 'osm';
+}
+
+function parseCachedTreeCell(raw: unknown): CachedTreeCell | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Partial<CachedTreeCell>;
+
+  if (typeof record.cellKey !== 'string' || record.cellKey.length === 0) return null;
+  if (!record.center || !isValidCoords(record.center)) return null;
+  if (
+    typeof record.searchRadiusMeters !== 'number' ||
+    !Number.isFinite(record.searchRadiusMeters) ||
+    record.searchRadiusMeters <= 0
+  ) {
+    return null;
+  }
+  if (typeof record.fetchedAt !== 'number' || !Number.isFinite(record.fetchedAt)) return null;
+  if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return null;
+  if (record.source !== null && !isValidTreeSource(record.source)) return null;
+  if (!Array.isArray(record.candidates)) return null;
+
+  const candidates: TreeCandidate[] = [];
+  for (const item of record.candidates) {
+    if (!item || typeof item !== 'object') return null;
+    const candidate = item as Partial<TreeCandidate>;
+    if (typeof candidate.id !== 'string') return null;
+    if (!candidate.coords || !isValidCoords(candidate.coords)) return null;
+    if (
+      candidate.heightMeters !== null &&
+      (typeof candidate.heightMeters !== 'number' || !Number.isFinite(candidate.heightMeters))
+    ) {
+      return null;
+    }
+    if (!isValidTreeSource(candidate.source)) return null;
+    candidates.push({
+      id: candidate.id,
+      coords: { lat: candidate.coords.lat, lon: candidate.coords.lon },
+      heightMeters: candidate.heightMeters,
+      source: candidate.source,
+    });
+  }
+
+  const effectiveRadiusMeters =
+    typeof record.effectiveRadiusMeters === 'number' &&
+    Number.isFinite(record.effectiveRadiusMeters) &&
+    record.effectiveRadiusMeters > 0
+      ? record.effectiveRadiusMeters
+      : record.searchRadiusMeters;
+
+  return {
+    cellKey: record.cellKey,
+    center: { lat: record.center.lat, lon: record.center.lon },
+    searchRadiusMeters: record.searchRadiusMeters,
+    effectiveRadiusMeters,
+    candidates,
+    source: record.source,
+    fetchedAt: record.fetchedAt,
+    expiresAt: record.expiresAt,
+  };
+}
+
+function openCacheDb(onInvalidate: () => void): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') {
     return Promise.resolve(null);
   }
@@ -81,59 +143,35 @@ function openCacheDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME);
         }
       };
-      request.onsuccess = () => finish(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        if (settled) {
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors on orphaned handle
+          }
+          return;
+        }
+        db.onversionchange = () => {
+          onInvalidate();
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors during version change
+          }
+        };
+        db.onclose = () => {
+          onInvalidate();
+        };
+        finish(db);
+      };
       request.onerror = () => finish(null);
       request.onblocked = () => finish(null);
     } catch {
       finish(null);
     }
   });
-}
-
-function pruneIndexedDb(db: IDBDatabase, maxCells: number, nowMs: number): void {
-  try {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const entries: Array<{ key: IDBValidKey; fetchedAt: number; expired: boolean }> = [];
-    const cursorReq = store.openCursor();
-
-    cursorReq.onsuccess = () => {
-      const cursor = cursorReq.result;
-      if (cursor) {
-        const value = cursor.value as Partial<CachedTreeCell> | undefined;
-        const expired = typeof value?.expiresAt === 'number' ? nowMs >= value.expiresAt : true;
-        entries.push({
-          key: cursor.key,
-          fetchedAt: typeof value?.fetchedAt === 'number' ? value.fetchedAt : 0,
-          expired,
-        });
-        cursor.continue();
-        return;
-      }
-
-      const active: Array<{ key: IDBValidKey; fetchedAt: number }> = [];
-      for (const item of entries) {
-        if (item.expired) {
-          store.delete(item.key);
-        } else {
-          active.push({ key: item.key, fetchedAt: item.fetchedAt });
-        }
-      }
-
-      if (active.length > maxCells) {
-        active.sort((a, b) => a.fetchedAt - b.fetchedAt);
-        const overflow = active.length - maxCells;
-        for (let i = 0; i < overflow; i += 1) {
-          const item = active[i];
-          if (item) {
-            store.delete(item.key);
-          }
-        }
-      }
-    };
-  } catch {
-    // Non-fatal cache pruning failure
-  }
 }
 
 export class SpatialTreeCache {
@@ -147,7 +185,17 @@ export class SpatialTreeCache {
 
   private getDb(): Promise<IDBDatabase | null> {
     if (!this.dbPromise) {
-      this.dbPromise = openCacheDb();
+      let pending: Promise<IDBDatabase | null>;
+      const invalidate = () => {
+        if (this.dbPromise === pending) {
+          this.dbPromise = null;
+        }
+      };
+      pending = openCacheDb(invalidate).then((db) => {
+        if (!db) invalidate();
+        return db;
+      });
+      this.dbPromise = pending;
     }
     return this.dbPromise;
   }
@@ -169,33 +217,38 @@ export class SpatialTreeCache {
       return inMemory;
     }
 
-    const db = await this.getDb();
+    const dbPromise = this.getDb();
+    const db = await dbPromise;
     if (!db) return null;
 
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value: CachedTreeCell | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+
       try {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).get(entryKey);
+        tx.onerror = () => finish(null);
+        tx.onabort = () => finish(null);
         req.onsuccess = () => {
-          const result = req.result as CachedTreeCell | undefined;
-          if (result && typeof result.cellKey === 'string' && Array.isArray(result.candidates)) {
-            const normalized: CachedTreeCell = {
-              ...result,
-              effectiveRadiusMeters:
-                typeof result.effectiveRadiusMeters === 'number' &&
-                Number.isFinite(result.effectiveRadiusMeters)
-                  ? result.effectiveRadiusMeters
-                  : result.searchRadiusMeters,
-            };
-            this.touchLru(entryKey, normalized);
-            resolve(normalized);
+          const validated = parseCachedTreeCell(req.result);
+          if (validated) {
+            this.touchLru(entryKey, validated);
+            finish(validated);
             return;
           }
-          resolve(null);
+          finish(null);
         };
-        req.onerror = () => resolve(null);
+        req.onerror = () => finish(null);
       } catch {
-        resolve(null);
+        if (this.dbPromise === dbPromise) {
+          this.dbPromise = null;
+        }
+        finish(null);
       }
     });
   }
@@ -221,20 +274,83 @@ export class SpatialTreeCache {
     const entryKey = makeCacheEntryKey(cellKey, searchRadiusMeters);
     this.touchLru(entryKey, entry);
 
-    const db = await this.getDb();
+    const dbPromise = this.getDb();
+    const db = await dbPromise;
     if (db) {
       await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+
         try {
           const tx = db.transaction(STORE_NAME, 'readwrite');
-          tx.objectStore(STORE_NAME).put(entry, entryKey);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
-          tx.onabort = () => resolve();
+          const store = tx.objectStore(STORE_NAME);
+          tx.oncomplete = () => finish();
+          tx.onerror = () => finish();
+          tx.onabort = () => finish();
+
+          const putReq = store.put(entry, entryKey);
+          putReq.onerror = () => {};
+
+          const countReq = store.count();
+          countReq.onerror = () => {};
+          countReq.onsuccess = () => {
+            if (countReq.result <= this.maxCells) return;
+
+            const entries: Array<{ key: IDBValidKey; fetchedAt: number; expired: boolean }> = [];
+            const cursorReq = store.openCursor();
+            cursorReq.onerror = () => {};
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (cursor) {
+                const value = cursor.value as Partial<CachedTreeCell> | undefined;
+                const expired =
+                  typeof value?.expiresAt === 'number' && Number.isFinite(value.expiresAt)
+                    ? nowMs >= value.expiresAt
+                    : true;
+                entries.push({
+                  key: cursor.key,
+                  fetchedAt:
+                    typeof value?.fetchedAt === 'number' && Number.isFinite(value.fetchedAt)
+                      ? value.fetchedAt
+                      : 0,
+                  expired,
+                });
+                cursor.continue();
+                return;
+              }
+
+              const active: Array<{ key: IDBValidKey; fetchedAt: number }> = [];
+              for (const item of entries) {
+                if (item.expired) {
+                  store.delete(item.key);
+                } else {
+                  active.push({ key: item.key, fetchedAt: item.fetchedAt });
+                }
+              }
+
+              if (active.length > this.maxCells) {
+                active.sort((a, b) => a.fetchedAt - b.fetchedAt);
+                const overflow = active.length - this.maxCells;
+                for (let i = 0; i < overflow; i += 1) {
+                  const item = active[i];
+                  if (item) {
+                    store.delete(item.key);
+                  }
+                }
+              }
+            };
+          };
         } catch {
-          resolve();
+          if (this.dbPromise === dbPromise) {
+            this.dbPromise = null;
+          }
+          finish();
         }
       });
-      pruneIndexedDb(db, this.maxCells, nowMs);
     }
 
     return entry;
