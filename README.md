@@ -36,3 +36,7 @@ All automated checks run completely offline with zero cloud or upstream credenti
 - **Fallback vector data**: OpenStreetMap contributors via Overpass API (ODbL).
 
 Satellite-derived canopy maps are historical snapshots with multi-meter positional uncertainty. Distances are shown in rounded meters alongside device GPS accuracy (`±Xm`).
+
+## AI Declaration
+
+This project uses AI coding agents at the `copilot` level under human direction and review. See [AI-DECLARATION.md](AI-DECLARATION.md) for process-level details, verification standards, and contributor expectations.
