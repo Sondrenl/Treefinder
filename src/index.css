@@ -86,18 +86,15 @@
 }
 
 html {
-  height: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
+  height: 100dvh;
+  overscroll-behavior-x: none;
 }
 
 body {
-  position: fixed;
-  inset: 0;
   margin: 0;
   width: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
+  height: 100%;
+  overscroll-behavior-x: none;
   font-family: "Roboto Flex", "Roboto", system-ui, -apple-system, sans-serif;
   background-color: #ffffff;
   color: #1e1b16;
