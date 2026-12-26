@@ -86,18 +86,15 @@
 }
 
 html {
-  height: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
+  height: 100dvh;
+  overscroll-behavior-x: none;
 }
 
 body {
-  position: fixed;
-  inset: 0;
   margin: 0;
   width: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
+  height: 100%;
+  overscroll-behavior-x: none;
   font-family: "Roboto Flex", "Roboto", system-ui, -apple-system, sans-serif;
   background-color: #ffffff;
   color: #1e1b16;
@@ -158,8 +155,145 @@ a {
     treefinder-radar-opacity 2.55s linear infinite both;
 }
 
+.compass-dial-size {
+  container-type: size;
+  width: min(18rem, 82vw, 44dvh);
+  height: min(18rem, 82vw, 44dvh);
+}
+
+@media (min-width: 640px) {
+  .compass-dial-size {
+    width: min(20rem, 82vw, 44dvh);
+    height: min(20rem, 82vw, 44dvh);
+  }
+}
+
+.treefinder-panel {
+  display: contents;
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  .treefinder-main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .treefinder-dial-stage {
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    will-change: transform;
+    transition: transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition-timing-function: linear(
+      0,
+      0.086 8%,
+      0.275 17%,
+      0.449 25%,
+      0.631 35%,
+      0.764 45%,
+      0.856 55%,
+      0.917 65%,
+      0.955 75%,
+      0.98 85%,
+      1
+    );
+  }
+
+  .treefinder-dial-stage[data-idle="true"] {
+    transform: translateX(50%) translateZ(0);
+  }
+
+  .treefinder-dial-stage[data-idle="false"] {
+    transform: translateX(0) translateZ(0);
+  }
+
+  .compass-dial-size {
+    width: min(17rem, 42vw, 66dvh);
+    height: min(17rem, 42vw, 66dvh);
+  }
+
+  .treefinder-idle-prompt {
+    padding-bottom: 0.5rem;
+    font-size: 1.125rem;
+    line-height: 1.5rem;
+  }
+
+  .treefinder-panel {
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-height: 100%;
+    overflow-y: auto;
+    gap: 0.75rem;
+    padding: 0.25rem 0.75rem;
+    will-change: transform, opacity;
+    transition:
+      opacity 380ms ease,
+      transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition-timing-function:
+      ease,
+      linear(
+        0,
+        0.086 8%,
+        0.275 17%,
+        0.449 25%,
+        0.631 35%,
+        0.764 45%,
+        0.856 55%,
+        0.917 65%,
+        0.955 75%,
+        0.98 85%,
+        1
+      );
+  }
+
+  .treefinder-panel[data-idle="true"] {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(1.25rem) translateZ(0);
+  }
+
+  .treefinder-panel[data-idle="false"] {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0) translateZ(0);
+  }
+
+  .treefinder-header {
+    align-self: auto;
+    padding-bottom: 0;
+    flex: 0 0 auto;
+  }
+
+  .treefinder-distance-value {
+    font-size: clamp(2.25rem, 11dvh, 3.25rem);
+  }
+
+  .treefinder-controls {
+    align-self: auto;
+    padding-top: 0;
+    gap: 0.625rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .radar-ring {
     animation: none;
+  }
+
+  .treefinder-dial-stage,
+  .treefinder-panel,
+  .treefinder-idle-prompt {
+    transition: none;
   }
 }
