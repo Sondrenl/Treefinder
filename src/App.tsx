@@ -284,45 +284,55 @@ export const App: React.FC = () => {
     treeData !== null &&
     treeData.candidates.length === 0;
 
+  const isIdle = sensors.phase === 'idle';
   const distanceDisplay = nearest ? formatDistanceMeters(nearest.distanceMeters) : null;
   const errorCopy = sensors.gpsError ? getGpsErrorMessage(sensors.gpsError) : null;
   const displayedRadius = treeData?.effectiveRadiusMeters ?? searchRadius;
 
   return (
-    <main className="h-full w-full overflow-hidden bg-md-background text-md-on-background grid grid-rows-[minmax(0,1fr)_auto_minmax(min-content,1fr)] justify-items-center items-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))]">
-      <div className="w-full max-w-sm self-stretch min-h-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
-        {sensors.phase === 'idle' && (
-          <p className="text-xl sm:text-2xl font-semibold tracking-tight text-md-primary">
+    <main className="treefinder-main h-full w-full overflow-hidden bg-md-background text-md-on-background grid grid-rows-[minmax(0,1fr)_auto_minmax(min-content,1fr)] justify-items-center items-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))]">
+      <div
+        className="treefinder-dial-stage row-start-2 relative z-10 flex items-center justify-center"
+        data-idle={String(isIdle)}
+      >
+        <div className="relative flex items-center justify-center">
+          <p
+            aria-hidden={!isIdle}
+            className={`treefinder-idle-prompt absolute bottom-full left-1/2 -translate-x-1/2 pb-3 sm:pb-4 whitespace-nowrap pointer-events-none select-none text-xl sm:text-2xl font-semibold tracking-tight text-md-primary transition-opacity duration-300 ${isIdle ? 'opacity-100' : 'opacity-0'}`}
+          >
             Tap to find a tree
           </p>
-        )}
 
-        {sensors.phase === 'active' && distanceDisplay && nearest && (
-          <div
-            className={`flex items-baseline gap-1.5 text-md-on-surface leading-none transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
-          >
-            <span className="text-[clamp(2.5rem,7dvh,3rem)] sm:text-[clamp(2.5rem,7.5dvh,3.75rem)] font-mono font-extrabold tracking-tighter tabular-nums">
-              {distanceDisplay.value}
-            </span>
-            <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
-              {distanceDisplay.unit}
-            </span>
-          </div>
-        )}
+          <CompassDial
+            phase={sensors.phase}
+            isLoadingTrees={isLoadingTrees}
+            hasDataError={hasDataError}
+            noTreesFound={noTreesFound}
+            compassMode={sensors.compassMode}
+            headingDegrees={sensors.headingDegrees}
+            nearest={nearest}
+            onActivate={handleLocateClick}
+          />
+        </div>
       </div>
 
-      <CompassDial
-        phase={sensors.phase}
-        isLoadingTrees={isLoadingTrees}
-        hasDataError={hasDataError}
-        noTreesFound={noTreesFound}
-        compassMode={sensors.compassMode}
-        headingDegrees={sensors.headingDegrees}
-        nearest={nearest}
-        onActivate={handleLocateClick}
-      />
+      <div className="treefinder-panel" data-idle={String(isIdle)} aria-hidden={isIdle}>
+        <div className="treefinder-header row-start-1 w-full max-w-sm self-stretch min-h-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
+          {sensors.phase === 'active' && distanceDisplay && nearest && (
+            <div
+              className={`flex items-baseline gap-1.5 text-md-on-surface leading-none transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
+            >
+              <span className="treefinder-distance-value text-[clamp(2.5rem,7dvh,3rem)] sm:text-[clamp(2.5rem,7.5dvh,3.75rem)] font-mono font-extrabold tracking-tighter tabular-nums">
+                {distanceDisplay.value}
+              </span>
+              <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
+                {distanceDisplay.unit}
+              </span>
+            </div>
+          )}
+        </div>
 
-      <div className="relative z-10 w-full max-w-sm self-stretch flex flex-col items-center justify-start pt-3 sm:pt-4 gap-3">
+        <div className="treefinder-controls row-start-3 relative z-10 w-full max-w-sm self-stretch flex flex-col items-center justify-start pt-3 sm:pt-4 gap-3">
 
         {/* Active controls & telemetry chips */}
         {(sensors.phase === 'locating' || sensors.phase === 'active') && (
@@ -451,10 +461,12 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Throttled screen-reader live region */}
-        <div className="sr-only" aria-live="polite" aria-atomic="true">
-          {announcement}
         </div>
+      </div>
+
+      {/* Throttled screen-reader live region */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
       </div>
     </main>
   );

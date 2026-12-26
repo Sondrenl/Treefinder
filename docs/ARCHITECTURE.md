@@ -39,7 +39,7 @@ flowchart LR
 
 ### 1. Single-Screen View Shell (`src/App.tsx`, `src/components/`)
 - **Why**: Deliver one focused interaction with zero chrome — tap the compass logo, watch the center morph through a single expanding radar ring into the botanical directional arrow, read the distance above the compass, and see controls and GPS accuracy below.
-- **Ownership**: Idle logo prompt state, single-ring radar search state, live compass (or static North-up degraded view with `No compass sensor` pill), distance/GPS accuracy readout, and boxless retry/error states.
+- **Ownership**: Idle logo prompt state, single-ring radar search state, live compass (or static North-up degraded view with `No compass sensor` pill), distance/GPS accuracy readout, boxless retry/error states, and a responsive short-landscape split layout where the idle compass starts centered and slides left on activation alongside the right-hand readout and controls.
 
 ### 2. Sensors & Permission Lifecycle (`src/sensors/`)
 - **Why**: Geolocation and DeviceOrientation behave differently across iOS Safari, Android Chrome, and desktop browsers, and drain battery if left running in background tabs.

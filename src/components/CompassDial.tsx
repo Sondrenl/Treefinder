@@ -25,8 +25,7 @@ const INNER_THIN_RADIUS = 107.2;
 const TICK_BASE_RADIUS = 127.0;
 const OUTER_BOLD_RADIUS = 135.6;
 
-const DIAL_SIZE_CLASSES =
-  'w-[min(18rem,82vw,44dvh)] h-[min(18rem,82vw,44dvh)] sm:w-[min(20rem,82vw,44dvh)] sm:h-[min(20rem,82vw,44dvh)]';
+const DIAL_SIZE_CLASSES = 'compass-dial-size';
 
 const CARDINAL_ANGLES = [0, 90, 180, 270] as const;
 const INTERCARDINAL_ANGLES = [45, 135, 225, 315] as const;
@@ -360,7 +359,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
               ref={(el) => {
                 labelRefs.current[index] = el;
               }}
-              className="block will-change-transform font-serif text-[clamp(0.8125rem,2.9dvh,1.1875rem)] sm:text-[clamp(0.8125rem,2.9dvh,1.3125rem)] font-bold leading-none text-md-primary"
+              className="block will-change-transform font-serif text-[clamp(0.75rem,6cqw,1.3125rem)] font-bold leading-none text-md-primary"
               style={{
                 fontFamily: "Georgia, 'Times New Roman', serif",
                 transform: 'rotate(0deg) translateZ(0)',
