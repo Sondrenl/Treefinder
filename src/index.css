@@ -85,16 +85,31 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-html,
+html {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
+  position: fixed;
+  inset: 0;
   margin: 0;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
   font-family: "Roboto Flex", "Roboto", system-ui, -apple-system, sans-serif;
   background-color: #ffffff;
   color: #1e1b16;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 
 button,

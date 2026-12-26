@@ -289,8 +289,8 @@ export const App: React.FC = () => {
   const displayedRadius = treeData?.effectiveRadiusMeters ?? searchRadius;
 
   return (
-    <main className="min-h-[100dvh] w-full bg-md-background text-md-on-background grid grid-rows-[1fr_auto_1fr] justify-items-center items-center px-5 py-4">
-      <div className="w-full max-w-sm h-full flex flex-col items-center justify-end pb-4">
+    <main className="h-full w-full overflow-hidden bg-md-background text-md-on-background grid grid-rows-[minmax(0,1fr)_auto_minmax(min-content,1fr)] justify-items-center items-center pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))]">
+      <div className="w-full max-w-sm self-stretch min-h-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
         {sensors.phase === 'idle' && (
           <p className="text-xl sm:text-2xl font-semibold tracking-tight text-md-primary">
             Tap to find a tree
@@ -301,7 +301,7 @@ export const App: React.FC = () => {
           <div
             className={`flex items-baseline gap-1.5 text-md-on-surface leading-none transition-opacity duration-200 ${isLoadingTrees ? 'opacity-60' : 'opacity-100'}`}
           >
-            <span className="text-5xl sm:text-6xl font-mono font-extrabold tracking-tighter tabular-nums">
+            <span className="text-[clamp(2.5rem,7dvh,3rem)] sm:text-[clamp(2.5rem,7.5dvh,3.75rem)] font-mono font-extrabold tracking-tighter tabular-nums">
               {distanceDisplay.value}
             </span>
             <span className="text-xl sm:text-2xl font-bold text-md-on-surface-variant">
@@ -322,7 +322,7 @@ export const App: React.FC = () => {
         onActivate={handleLocateClick}
       />
 
-      <div className="relative z-10 w-full max-w-sm h-full flex flex-col items-center justify-start pt-4 gap-3.5">
+      <div className="relative z-10 w-full max-w-sm self-stretch flex flex-col items-center justify-start pt-3 sm:pt-4 gap-3">
 
         {/* Active controls & telemetry chips */}
         {(sensors.phase === 'locating' || sensors.phase === 'active') && (

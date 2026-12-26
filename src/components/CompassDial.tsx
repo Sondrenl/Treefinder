@@ -25,6 +25,9 @@ const INNER_THIN_RADIUS = 107.2;
 const TICK_BASE_RADIUS = 127.0;
 const OUTER_BOLD_RADIUS = 135.6;
 
+const DIAL_SIZE_CLASSES =
+  'w-[min(18rem,82vw,44dvh)] h-[min(18rem,82vw,44dvh)] sm:w-[min(20rem,82vw,44dvh)] sm:h-[min(20rem,82vw,44dvh)]';
+
 const CARDINAL_ANGLES = [0, 90, 180, 270] as const;
 const INTERCARDINAL_ANGLES = [45, 135, 225, 315] as const;
 const CARDINAL_LABELS = [
@@ -357,7 +360,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
               ref={(el) => {
                 labelRefs.current[index] = el;
               }}
-              className="block will-change-transform font-serif text-[19px] sm:text-[21px] font-bold leading-none text-md-primary"
+              className="block will-change-transform font-serif text-[clamp(0.8125rem,2.9dvh,1.1875rem)] sm:text-[clamp(0.8125rem,2.9dvh,1.3125rem)] font-bold leading-none text-md-primary"
               style={{
                 fontFamily: "Georgia, 'Times New Roman', serif",
                 transform: 'rotate(0deg) translateZ(0)',
@@ -450,7 +453,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
         type="button"
         onClick={onActivate}
         aria-label="Locate nearest tree"
-        className="relative w-72 h-72 sm:w-80 sm:h-80 flex items-center justify-center rounded-full hover:scale-[1.02] active:scale-[0.97] transition-transform duration-200 motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30"
+        className={`relative ${DIAL_SIZE_CLASSES} flex items-center justify-center rounded-full hover:scale-[1.02] active:scale-[0.97] transition-transform duration-200 motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-md-primary/30`}
       >
         {dialContent}
       </button>
@@ -459,7 +462,7 @@ export const CompassDial: React.FC<CompassDialProps> = ({
 
   return (
     <div
-      className="relative w-72 h-72 sm:w-80 sm:h-80 flex items-center justify-center"
+      className={`relative ${DIAL_SIZE_CLASSES} flex items-center justify-center`}
       role="img"
       aria-label={svgTitle}
     >
